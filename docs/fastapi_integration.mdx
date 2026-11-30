@@ -39,12 +39,12 @@ Both integration paths below can manage these two uses of Redis within the same 
 
 Redis OM ships a bridge module — `aredis_om.integrations.fastapi_redis_sdk` — that lets your models **reuse the same connection pool** managed by `fastapi-redis-sdk`, so you don't open a second pool to the same instance. The bridge imports `redis_fastapi` lazily, so `aredis_om` keeps working without `fastapi-redis-sdk` installed.
 
-<Note>
+<Info>
 The bridge module is **async-only** because `fastapi-redis-sdk` manages `redis.asyncio`
 clients. Pair it with `aredis_om` (the async source of truth), not the generated
 `redis_om` sync mirror. For sync Redis OM usage, configure `Meta.database` with a
 sync `redis.Redis` client directly — see the [standalone example](#standalone-example-without-fastapi-redis-sdk) below.
-</Note>
+</Info>
 
 ### Install
 

@@ -180,11 +180,11 @@ index = get_redisvl_index(MyModel)   # redisvl still works
 results = await index.query(VectorQuery(...))
 ```
 
-<Note>
+<Info>
 This is about **reply shapes**, not throughput: redis-py's default
 negotiates RESP3 on the wire wherever the server supports it, so you do
 not need `protocol=3` to get RESP3.
-</Note>
+</Info>
 
 ## Hybrid search (BM25 + vector)
 

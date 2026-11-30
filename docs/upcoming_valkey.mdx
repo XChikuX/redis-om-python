@@ -64,11 +64,10 @@ the literal server response.
 
 ### 1. `FT.SEARCH '*'` is rejected — no "match all" query
 
-<Alert type="warning">
-  **This is the highest-impact gap.** Every <code>Model.find()</code> call
-  with no filter arguments defaults to the RediSearch <code>*</code> query
-  and will fail on Valkey.
-</Alert>
+<Warning>
+**This is the highest-impact gap.** Every `Model.find()` call with no filter
+arguments defaults to the RediSearch `*` query and will fail on Valkey.
+</Warning>
 
 **Server response:**
 
