@@ -1,21 +1,9 @@
 """Tests for the redisvl advanced-query wrappers.
 
-``redisvl_multi_vector_search`` (RedisVL ``MultiVectorQuery``) and
-``redisvl_sql_query`` (RedisVL ``SQLQuery`` + ``sql-redis``) wrap the two
-query types that have no Redis OM analogue.
-
-Coverage:
-
-- multi-vector: mapping / single Vector / Vector list inputs, return
-  fields, result caps, filter expressions, explicit index passthrough;
-- SQL: SELECT / WHERE / ORDER BY / params, explicit index, SQL-safe index
-  name validation;
-- connection matrix: RESP2 and RESP3 (native and legacy reply shapes) x
-  ``decode_responses`` on/off. ``sql-redis`` parses raw RESP2 reply lists,
-  so the SQL helper must adapt a model's connection regardless of its
-  protocol/decode settings;
-- error paths: lazy import without redisvl / sql-redis, empty or invalid
-  inputs, Redis Cluster rejection.
+Covers ``redisvl_multi_vector_search``, ``redisvl_sql_query``, and
+``resp2_client_for_model``: input forms, SQL semantics, the RESP2/RESP3 x
+decoded/raw connection matrix, and error paths (lazy imports, empty or
+invalid inputs, cluster rejection, non-SQL index names).
 """
 
 import asyncio
@@ -64,7 +52,7 @@ requires_sql_redis = pytest.mark.skipif(
 
 DIM = 4
 
-# The model connection matrix: (connection kwargs, label).
+# Connection variants every helper must work against.
 CONNECTION_MATRIX = [
     pytest.param({"protocol": 2, "decode_responses": True}, id="resp2-decoded"),
     pytest.param({"protocol": 2, "decode_responses": False}, id="resp2-raw"),
@@ -170,8 +158,7 @@ class TestMultiVectorSearch:
         )
         assert [row["title"] for row in rows][0] == "alpha"
         assert len(rows) == 3
-        # RedisVL's aggregate output shape is preserved: per-vector scores
-        # plus the combined score.
+        # redisvl's aggregate rows keep per-vector scores + combined_score.
         assert {"score_0", "score_1", "combined_score"} <= set(rows[0])
 
     @py_test_mark_asyncio
@@ -333,6 +320,22 @@ class TestSqlQuery:
             sql_redis_options={"schema_cache_strategy": "load_all"},
         )
         assert len(rows) == 3
+
+    @py_test_mark_asyncio
+    async def test_load_all_sizes_pool(self, redis):
+        # Regression: load_all fans out one FT.INFO per server index; the
+        # clone's pool must hold that burst (default is 100).
+        from aredis_om.redisvl import _sql_client_pool_size
+
+        assert await _sql_client_pool_size(redis, None) is None
+        assert (
+            await _sql_client_pool_size(redis, {"schema_cache_strategy": "lazy"})
+            is None
+        )
+        size = await _sql_client_pool_size(redis, {"schema_cache_strategy": "load_all"})
+        count = len(await redis.execute_command("FT._LIST"))
+        assert size is not None
+        assert size > count
 
     @pytest.mark.parametrize("conn_kwargs", CONNECTION_MATRIX)
     @requires_sql_redis

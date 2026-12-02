@@ -18,7 +18,8 @@ RedisVL is an **optional** dependency — Redis OM imports cleanly without
 it, and the helpers below raise a helpful `ImportError` only when called:
 
 ```bash
-pip install 'pyredis-om[redisvl]'   # requires redisvl >= 0.27.0
+pip install 'pyredis-om[redisvl]'        # requires redisvl >= 0.27.2
+pip install 'pyredis-om[redisvl-sql]'    # adds redisvl's SQL support (sql-redis >= 0.7.0, < 1.0.0)
 ```
 
 ## What you get
@@ -30,7 +31,7 @@ pip install 'pyredis-om[redisvl]'   # requires redisvl >= 0.27.0
 | `hybrid_search(index, query, timeout=None)` | Runs a redisvl `HybridQuery` (`FT.HYBRID`, Redis 8.4+) with **Redis Cluster support** — redisvl itself cannot route `FT.HYBRID` on a cluster. |
 | `to_redisvl_mcp_config(models, ...)` | Generates a YAML-ready [MCP](https://modelcontextprotocol.io) server config exposing your OM models' indexes to LLM clients (read-only by default). |
 | `redisvl_multi_vector_search(Model, vectors, ...)` | Runs a redisvl `MultiVectorQuery` (several vector fields scored in one query) against the model's index; returns redisvl rows unchanged. |
-| `redisvl_sql_query(Model, sql, ...)` | Runs a redisvl `SQLQuery` (`SELECT`/`WHERE`/`ORDER BY` + `:params`) against the model's index; needs the `redisvl[sql-redis]` extra. |
+| `redisvl_sql_query(Model, sql, ...)` | Runs a redisvl `SQLQuery` (`SELECT`/`WHERE`/`ORDER BY` + `:params`) against the model's index; needs the `pyredis-om[redisvl-sql]` extra (`sql-redis>=0.7.0,<1.0.0`). |
 
 On top of the escape hatch, the `aredis_om.ai` package wraps redisvl's AI
 extensions with OM-style connection reuse — auto-embedding, semantic
@@ -463,7 +464,7 @@ rows = await redisvl_multi_vector_search(
     num_results=5,
 )
 
-# SQL over the index (needs redisvl[sql-redis]). The SQL table must be
+# SQL over the index (needs pyredis-om[redisvl-sql]). The SQL table must be
 # the model's Meta.index_name and a plain SQL identifier (no ``:``/``.``):
 #     class Meta:
 #         index_name = "products"

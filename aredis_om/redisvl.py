@@ -573,19 +573,14 @@ _MULTIVECTOR_IMPORT_MESSAGE = (
 _SQL_IMPORT_MESSAGE = (
     "redis-om's redisvl_sql_query() requires redisvl's SQL support "
     "(the 'sql-redis' package). Install it with: "
-    "pip install 'redisvl[sql-redis]'"
+    "pip install 'pyredis-om[redisvl-sql]'"
 )
 
-# sql-redis parses the SQL table name as an index identifier, so the
-# model's index name must survive SQL parsing unchanged.
+# SQL table names cannot contain ':' or '.', unlike OM's default index names.
 _SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# ``sql-redis``'s eager schema load (``schema_cache_strategy="load_all"``)
-# fetches the schema of *every* index on the server with one concurrent
-# ``FT.INFO`` per index. redis-py pools default to 100 connections, so a
-# server with more than ~100 indexes makes the load fail with
-# ``MaxConnectionsError: Too many connections``. Size the SQL client's pool
-# to the index count plus this headroom so the burst always fits.
+# sql-redis' "load_all" schema strategy runs one concurrent FT.INFO per
+# server index; size the SQL pool so that burst fits (redis-py default is 100).
 _SQL_POOL_HEADROOM = 10
 _SQL_DEFAULT_POOL_SIZE = 100
 
@@ -637,20 +632,15 @@ async def redisvl_multi_vector_search(
 ) -> List[Dict[str, Any]]:
     """Run a RedisVL ``MultiVectorQuery`` against an OM model's index.
 
-    RedisVL's multi-vector similarity search (several vector fields scored
-    in one server-side ``FT.AGGREGATE``) has no OM analogue, so this is a
-    thin construct-and-execute wrapper — the query is built from your
-    arguments and the results are returned **unchanged** (same dicts
-    ``index.query(MultiVectorQuery(...))`` returns, including the
-    per-vector ``distance_N`` / ``score_N`` fields and ``combined_score``).
+    Thin construct-and-execute wrapper (multi-vector search has no OM
+    analogue); results are returned exactly as ``index.query()`` yields
+    them, including per-vector ``distance_N`` / ``score_N`` fields and
+    ``combined_score``.
 
     Args:
         model_cls: OM model class whose index to query.
-        vectors: One of:
-            - a ``{field_name: embedding}`` mapping (one entry per vector
-              field to combine) — the ergonomic form;
-            - a single redisvl ``Vector``;
-            - a sequence of redisvl ``Vector`` objects.
+        vectors: A ``{field_name: embedding}`` mapping, a single redisvl
+            ``Vector``, or a sequence of ``Vector`` objects.
         return_fields: Optional field names to return.
         filter_expression: Optional redisvl filter expression (or raw
             query string) restricting the candidate documents.
@@ -701,13 +691,14 @@ async def redisvl_multi_vector_search(
 
 
 async def _server_index_count(client: Any) -> Optional[int]:
-    """Number of RediSearch indexes on the server, or ``None`` if unknown.
+    """Number of RediSearch indexes on the server, or ``None`` if unknown."""
+    from aredis_om.ai._connection import is_async_client
 
-    Used to size the SQL client's connection pool: ``sql-redis``'s eager
-    schema load opens one connection per server index at once.
-    """
     try:
-        indexes = await client.execute_command("FT._LIST")
+        if is_async_client(client):
+            indexes = await client.execute_command("FT._LIST")
+        else:
+            indexes = client.execute_command("FT._LIST")
     except Exception:
         return None
     try:
@@ -719,11 +710,7 @@ async def _server_index_count(client: Any) -> Optional[int]:
 async def _sql_client_pool_size(
     client: Any, sql_redis_options: Optional[Dict[str, Any]]
 ) -> Optional[int]:
-    """Resolve the pool size the SQL client needs for *sql_redis_options*.
-
-    Returns ``None`` when the default pool size is enough (i.e. the lazy
-    schema cache strategy), otherwise the index count plus headroom.
-    """
+    """Pool size for *sql_redis_options*; ``None`` keeps redis-py's default."""
     if not sql_redis_options:
         return None
     if sql_redis_options.get("schema_cache_strategy") != "load_all":
@@ -744,22 +731,19 @@ async def redisvl_sql_query(
 ) -> List[Dict[str, Any]]:
     """Run a RedisVL ``SQLQuery`` (SQL against a model's index).
 
-    Translates a SQL ``SELECT`` into Redis search commands via redisvl's
-    ``SQLQuery``/``sql-redis`` and returns the rows unchanged. The SQL
-    table name must be the model's ``Meta.index_name`` — and because SQL
-    identifiers cannot contain the colons OM uses by default, give the
-    model an explicit, SQL-safe index name::
+    Requires the ``sql-redis`` package (extra: ``pyredis-om[redisvl-sql]``,
+    tested with ``sql-redis>=0.7.0,<1.0.0``). The SQL table name is the
+    model's ``Meta.index_name``; SQL identifiers cannot contain colons,
+    so set an explicit SQL-safe name::
 
         class Product(JsonModel, index=True):
             ...
             class Meta:
                 index_name = "products"
 
-    ``sql-redis``'s executor parses raw RESP2 reply lists, so this helper
-    queries through a same-connection clone pinned to ``protocol=2``
-    (host, port, credentials and ``decode_responses`` are preserved). That
-    makes it work regardless of the model connection's RESP2/RESP3 and
-    decode settings; the index itself is unaffected.
+    Queries run through a connection clone pinned to ``protocol=2``
+    (sql-redis parses raw RESP2 reply lists); host, port, credentials and
+    ``decode_responses`` are preserved.
 
     Args:
         model_cls: OM model class whose index to query.
@@ -767,11 +751,9 @@ async def redisvl_sql_query(
         params: Optional ``{name: value}`` bindings for ``:name``
             placeholders (vectors, strings, numbers).
         sql_redis_options: Optional passthrough options for ``sql-redis``
-            (e.g. ``{"schema_cache_strategy": "load_all"}``). The
-            ``"load_all"`` strategy fetches the schema of *every* index on
-            the server concurrently, so the helper sizes the SQL client's
-            connection pool to the server's index count to keep that burst
-            from exhausting the pool.
+            (e.g. ``{"schema_cache_strategy": "load_all"}``). ``load_all``
+            loads every server index concurrently, so the clone's
+            connection pool is pre-sized to the server's index count.
         index: Optional pre-built index. When omitted, one is built for
             ``model_cls`` over the RESP2 clone described above.
 

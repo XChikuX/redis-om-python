@@ -44,6 +44,10 @@ hiredis = [
 redisvl = [
     "redisvl>=0.27.2"
 ]
+redisvl-sql = [
+    "redisvl>=0.27.2",
+    "sql-redis>=0.7.0,<1.0.0"
+]
 
 [project.urls]
 Code = "https://github.com/XChikuX/redis-om-python"
@@ -72,8 +76,7 @@ dev = [
     "tox>=4.0,<6.0",
     "strawberry-graphql>=0.320.0",
     "twine>=6.2.0",
-    # redisvl's SQL support (the ``redisvl[sql-redis]`` extra)
-    "sql-redis>=0.7.0,<1.0.0",
+    "pyredis-om[redisvl-sql]",
 ]
 
 [build-system]

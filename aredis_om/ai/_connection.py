@@ -330,10 +330,8 @@ def resp2_client_for_model(
         model_cls: OM model class whose ``Meta.database`` to use.
         client: Optional explicit client; wins over ``model_cls``.
         caller: Helper name for error messages.
-        max_connections: Optional pool size for the clone. redis-py defaults
-            to 100 connections; sql-redis' eager schema load opens one
-            connection per index on the server at once, so a busy server
-            needs a bigger pool. Ignored for exotic clients (returned as-is).
+        max_connections: Optional pool size for the clone (redis-py's
+            default is 100). Ignored for exotic clients returned as-is.
     """
     if client is None:
         if model_cls is None:

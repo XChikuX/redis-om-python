@@ -2216,6 +2216,11 @@ redisvl = [
     { name = "redisvl", version = "0.31.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "redisvl", version = "0.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
+redisvl-sql = [
+    { name = "redisvl", version = "0.31.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "redisvl", version = "0.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "sql-redis" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2224,14 +2229,13 @@ dev = [
     { name = "email-validator" },
     { name = "ipdb" },
     { name = "mypy" },
-    { name = "pyredis-om", extra = ["full"] },
+    { name = "pyredis-om", extra = ["full", "redisvl-sql"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-codspeed" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
     { name = "ruff" },
-    { name = "sql-redis" },
     { name = "strawberry-graphql", version = "0.334.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "strawberry-graphql", version = "0.341.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "tox", version = "4.65.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -2251,8 +2255,10 @@ requires-dist = [
     { name = "redis", specifier = ">=7.4.1,<9.0.0" },
     { name = "redisvl", marker = "extra == 'full'", specifier = ">=0.27.2" },
     { name = "redisvl", marker = "extra == 'redisvl'", specifier = ">=0.27.2" },
+    { name = "redisvl", marker = "extra == 'redisvl-sql'", specifier = ">=0.27.2" },
+    { name = "sql-redis", marker = "extra == 'redisvl-sql'", specifier = ">=0.7.0,<1.0.0" },
 ]
-provides-extras = ["full", "hiredis", "redisvl"]
+provides-extras = ["full", "hiredis", "redisvl", "redisvl-sql"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2261,13 +2267,13 @@ dev = [
     { name = "ipdb", specifier = ">=0.13.9,<0.14.0" },
     { name = "mypy", specifier = ">=2.1,<3.0" },
     { name = "pyredis-om", extras = ["full"] },
+    { name = "pyredis-om", extras = ["redisvl-sql"] },
     { name = "pytest", specifier = ">=9.0.3,<9.2" },
     { name = "pytest-asyncio", specifier = ">=1.0,<2.0" },
     { name = "pytest-codspeed", specifier = ">=3.0,<6.0" },
     { name = "pytest-cov", specifier = ">=6.0,<8.0" },
     { name = "pytest-xdist", specifier = ">=3.0,<4.0" },
     { name = "ruff", specifier = ">=0.9.0,<1.0.0" },
-    { name = "sql-redis", specifier = ">=0.7.0,<1.0.0" },
     { name = "strawberry-graphql", specifier = ">=0.320.0" },
     { name = "tox", specifier = ">=4.0,<6.0" },
     { name = "twine", specifier = ">=6.2.0" },
