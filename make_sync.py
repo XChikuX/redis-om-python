@@ -128,9 +128,7 @@ POST_SYNC_FIXES = {
         # unasync only rewrites whole NAME/STRING tokens, so dotted patch
         # targets keep the async package name and end up patching the
         # wrong module's logger.
-        "aredis_om.model.migrations.migrator": (
-            "redis_om.model.migrations.migrator"
-        ),
+        "aredis_om.model.migrations.migrator": ("redis_om.model.migrations.migrator"),
         # ``AsyncMock``-only assertions have sync equivalents.
         ".assert_awaited_once()": ".assert_called_once()",
     },
@@ -186,9 +184,7 @@ POST_SYNC_FIXES = {
     "tests_sync/test_lifecycle.py": {
         "aredis_om.observability.": "redis_om.observability.",
         "aredis_om.lifecycle.": "redis_om.lifecycle.",
-        "aredis_om.model.migrations.migrator.": (
-            "redis_om.model.migrations.migrator."
-        ),
+        "aredis_om.model.migrations.migrator.": ("redis_om.model.migrations.migrator."),
     },
     # Update docstring to reflect the sync nature of the marker.
     "tests_sync/conftest.py": {
