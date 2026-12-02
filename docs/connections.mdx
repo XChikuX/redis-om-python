@@ -153,6 +153,11 @@ Cluster support includes:
 - `get_many()` and explicit pipeline composition
 - RediSearch-backed queries, including embedded JSON and GEO lookups
 - Migrator support for creating search indexes on cluster deployments
+- A one-time cluster bus security advisory (see
+  [Cluster bus security](/cluster#cluster-bus-security)): on the first
+  model query or `Migrator().run()`, the library reports how the cluster
+  authenticates its node-to-node bus port
+  (`cluster-bus-port-protected-mode` / `tls-cluster`)
 
 ## RESP2 vs RESP3
 

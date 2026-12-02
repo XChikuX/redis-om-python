@@ -51,7 +51,7 @@ from .._compat import FieldInfo as PydanticFieldInfo
 from .._compat import ModelField, ModelMetaclass, NoArgAnyCallable
 from .._compat import PydanticUndefined as Undefined
 from .._compat import Representation, UndefinedType
-from ..checks import has_redis_json, has_redisearch
+from ..checks import check_cluster_bus_protection, has_redis_json, has_redisearch
 from ..connections import get_redis_connection, protocol_version
 from ..util import ASYNC_MODE, has_numeric_inner_type, is_numeric_type
 from .encoders import jsonable_encoder
@@ -2773,6 +2773,10 @@ class FindQuery:
                 "or RedisJSON module installed. Querying requires that your Redis "
                 "instance has one of these modules installed."
             )
+        # One-time-per-connection advisory on how the cluster bus is
+        # authenticated. No-op for non-cluster clients and for servers that
+        # do not expose the setting (single-node Redis, Valkey).
+        await check_cluster_bus_protection(self.model.db())
         if not getattr(self.model._meta, "index_health_checked", False):
             await self.model.check_index_health()
             self.model._meta.index_health_checked = True
@@ -2914,9 +2918,10 @@ class FindQuery:
         if not await has_redisearch(self.model.db()):
             raise RedisModelError(
                 "Your Redis instance does not have either the RediSearch module "
-                "or RedisJSON module installed. Querying requires that your Redis "
-                "instance has one of these modules installed."
+                "or RedisJSON module installed. Querying requires that your "
+                "Redis instance has one of these modules installed."
             )
+        await check_cluster_bus_protection(self.model.db())
         if not getattr(self.model._meta, "index_health_checked", False):
             await self.model.check_index_health()
             self.model._meta.index_health_checked = True

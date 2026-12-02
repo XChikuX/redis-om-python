@@ -113,6 +113,12 @@ POST_SYNC_FIXES = {
     "tests_sync/test_protocol_negotiation.py": {
         "conn.aclose()": "conn.close()",
     },
+    # Cluster bus protection tests tear down with ``conn.aclose()``; the
+    # global token rule can't match ``redis.asyncio as aioredis``.
+    "tests_sync/test_cluster_bus_protection.py": {
+        "import redis.asyncio as aioredis": "import redis as aioredis",
+        "conn.aclose()": "conn.close()",
+    },
     # Migrator edge-case tests build their own ``redis.asyncio`` client in
     # the ``conn`` fixture.  The sync mirror must use the sync client so
     # that ``conn.ft(...).info`` and ``execute_command`` mocks are called

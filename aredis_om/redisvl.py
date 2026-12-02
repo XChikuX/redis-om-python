@@ -557,6 +557,15 @@ async def hybrid_search(
     options: Dict[str, Any] = {}
     if get_protocol_version(client) not in ["3", 3]:
         options[NEVER_DECODE] = True
+    # redis-py >= 8.1 only parses FT.HYBRID when the query object is handed
+    # to ``_parse_results``: without it, ``_parse_results`` short-circuits and
+    # returns the raw reply (a RESP3 map), so ``results.results`` raises
+    # ``AttributeError: 'dict' object has no attribute 'results'``. The query
+    # object also carries the field-decoding metadata that the unified parser
+    # reads, so pass it the way redis-py's own ``hybrid_search`` does.
+    options["query"] = query.query
+    if post_processing is not None:
+        options["post_processing"] = post_processing
 
     node = client.get_default_node()
     res = await client.execute_command(*pieces, target_nodes=[node], **options)

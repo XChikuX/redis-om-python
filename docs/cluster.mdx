@@ -38,15 +38,89 @@ before handing the URL to redis-py, so the URL you pass to redis-py is
 valid even if you also pass `protocol=...` or other query parameters.
 
 For local cluster development, this repository includes a 6-node
-Redis Cluster Compose file:
+Redis Cluster Compose file. The `redis_cluster` Makefile target waits
+for the nodes to start, bootstraps the topology with
+`redis-cli --cluster create`, and polls until the cluster reports
+`cluster_state:ok` (it dumps node logs if bootstrap fails):
 
 ```bash
-docker compose -f docker-compose.cluster.yml up -d
-docker compose exec redis-cluster-7001 redis-cli cluster meet 127.0.0.1 7002
-docker compose exec redis-cluster-7001 redis-cli cluster meet 127.0.0.1 7003
-# ...etc
-docker compose exec redis-cluster-7001 redis-cli cluster addslots $(seq 0 5461)
-# ...etc
+make redis_cluster          # starts containers and bootstraps the topology
+docker compose -f docker-compose.cluster.yml down   # tear it down
+```
+
+The compose file passes `--cluster-bus-port-protected-mode no` to every
+node — see [Cluster bus security](#cluster-bus-security) for why this
+waiver is required on Redis 8.12+.
+
+## Cluster bus security
+
+Redis Cluster nodes talk to each other over a separate *cluster bus*
+port (the client port + 10000, unless `cluster-port` overrides it).
+The bus protocol has no authentication of its own: any host that can
+reach a bus port can issue `CLUSTER MEET` and join the cluster, reshard
+slots, or redirect traffic.
+
+Redis 8.2 introduced `cluster-bus-port-protected-mode` to make that
+risk explicit:
+
+| Setting | Effect |
+| --- | --- |
+| `cluster-bus-port-protected-mode yes` | The node refuses to start a cluster bus that is not authenticated (i.e. when `tls-cluster no`). **Fatal startup error.** |
+| `cluster-bus-port-protected-mode no` | Explicit waiver: an unauthenticated bus is allowed and the node starts. |
+| `tls-cluster yes` | Authenticates the bus with TLS certificates; the strongest protection. |
+
+The catch: **Redis 8.12 flipped the default** of
+`cluster-bus-port-protected-mode` from `no` to `yes`. If your image tag
+floats (e.g. `redis:8-alpine`), a pull that used to yield 8.10 can
+suddenly yield 8.12 — and every cluster node exits at startup with a
+fatal configuration error before `redis-cli --cluster create` can run.
+This is exactly what broke this repository's CI cluster job. It is
+silent at the compose level: containers start, then crash-loop, and the
+first visible failure is the bootstrap step timing out.
+
+**The fix** depends on intent:
+
+- *Development / CI clusters* where bus ports are only reachable on a
+  private network: keep the waiver explicitly by passing
+  `--cluster-bus-port-protected-mode no` to each node (see
+  `docker-compose.cluster.yml`).
+- *Production clusters*: keep the default and configure `tls-cluster`
+  with valid certificates, or ensure bus ports are unreachable from
+  untrusted hosts (firewall / VPN / private network).
+
+Redis documents the directive in `redis.conf` and `TLS.md` upstream, but
+the default flip is easy to miss — it does not appear in the Redis 8.12
+release notes.
+
+### Library advisory
+
+Because a silently unprotected bus is a security risk and a misconfigured
+one is an availability risk, the library probes the setting for you:
+`check_cluster_bus_protection()` reads both directives from the server
+(best effort, pinned to the default node) and emits a one-time
+`UserWarning` per connection describing whichever configuration it
+finds — protected (`yes`+TLS, informational), `unprotected` (`no`, no
+TLS, security advisory), or a mixed/inconsistent state.
+
+You normally do not call it yourself: it runs automatically on the
+first model query and in `Migrator().run()`. It is silent for
+non-cluster clients, Redis < 8.2, Valkey, and servers that deny
+`CONFIG GET` (managed services). To call it manually or suppress the
+warning:
+
+```python
+from aredis_om import check_cluster_bus_protection
+
+obs = await check_cluster_bus_protection(conn)
+# {'cluster-bus-port-protected-mode': 'no', 'tls-cluster': 'no',
+#  'state': 'unprotected'}
+
+# Silence the advisory once you have consciously accepted the risk:
+import warnings
+
+warnings.filterwarnings(
+    "ignore", message=".*cluster-bus-port-protected-mode.*"
+)
 ```
 
 ## What's supported
@@ -125,5 +199,5 @@ EXPIRE call is automatically correct.
 ## Cluster reference
 
 - Source: [`aredis_om/connections.py`](https://github.com/XChikuX/redis-om-python/blob/main/aredis_om/connections.py), [`aredis_om/model/model.py`](https://github.com/XChikuX/redis-om-python/blob/main/aredis_om/model/model.py)
-- Tests: [`tests/test_cluster_operations.py`](https://github.com/XChikuX/redis-om-python/blob/main/tests/test_cluster_operations.py), [`tests/test_connections.py`](https://github.com/XChikuX/redis-om-python/blob/main/tests/test_connections.py)
+- Tests: [`tests/test_cluster_operations.py`](https://github.com/XChikuX/redis-om-python/blob/main/tests/test_cluster_operations.py), [`tests/test_cluster_bus_protection.py`](https://github.com/XChikuX/redis-om-python/blob/main/tests/test_cluster_bus_protection.py), [`tests/test_connections.py`](https://github.com/XChikuX/redis-om-python/blob/main/tests/test_connections.py)
 - Compose file: [`docker-compose.cluster.yml`](https://github.com/XChikuX/redis-om-python/blob/main/docker-compose.cluster.yml)

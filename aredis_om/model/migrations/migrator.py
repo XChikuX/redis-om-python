@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
 from ... import redis
+from ...checks import check_cluster_bus_protection
 
 log = logging.getLogger(__name__)
 
@@ -943,6 +944,11 @@ class Migrator:
         """
         if not self.migrations:
             await self.detect_migrations()
+
+        # Cluster deployments: one-time advisory on how the cluster bus is
+        # authenticated. No-op for non-cluster clients and servers that do
+        # not expose the setting.
+        await check_cluster_bus_protection(self.conn)
 
         if dry_run:
             if not self.migrations:
