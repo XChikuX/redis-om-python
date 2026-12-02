@@ -34,10 +34,18 @@ def _build_connection(**kwargs) -> Union[redis.Redis, redis.RedisCluster]:
 
     # If someone passed in a 'url' parameter, or specified a REDIS_OM_URL
     # environment variable, we'll create the Redis client from the URL.
-    url = kwargs.pop("url", os.environ.get("REDIS_OM_URL"))
+    # Explicit startup nodes describe the whole topology, so the ambient
+    # URL stays out of their way.
+    url = kwargs.pop("url", None)
+    if url is None and "startup_nodes" not in kwargs:
+        url = os.environ.get("REDIS_OM_URL")
 
-    # Check if cluster mode is requested via parameter or URL
-    cluster = kwargs.pop("cluster", False) or "cluster=true" in str(url).lower()
+    # Check if cluster mode is requested via parameter, URL or startup nodes
+    cluster = (
+        kwargs.pop("cluster", False)
+        or "startup_nodes" in kwargs
+        or "cluster=true" in str(url).lower()
+    )
 
     if cluster:
         if url:

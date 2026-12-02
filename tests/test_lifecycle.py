@@ -8,6 +8,14 @@ import os
 import warnings
 from unittest import mock
 
+from redis.exceptions import (
+    BusyLoadingError,
+    ConnectionError,
+    TimeoutError,
+)
+from redis.backoff import NoBackoff
+from redis.retry import Retry
+
 import aredis_om
 import pytest
 
@@ -16,10 +24,18 @@ from aredis_om import (
     HashModel,
     PoolConfig,
     RedisLifecycle,
+    activate,
+    deactivate,
     get_active,
     get_redis_connection,
 )
-from aredis_om.lifecycle import _pool_has_connections, aclose_client
+from aredis_om.lifecycle import (
+    RetryMode,
+    RetryPolicy,
+    _pool_has_connections,
+    aclose_client,
+    resolve_alias,
+)
 from aredis_om.util import ASYNC_MODE
 
 from .conftest import redis_url
@@ -74,6 +90,193 @@ class TestPoolConfig:
         config = PoolConfig()
         assert config.owned is True
         assert config.close_on_exit is None
+
+    def test_command_retry_never_replays_a_read_timeout(self):
+        # A read timeout may arrive after the server applied a mutation.
+        retry = PoolConfig.command().kwargs["retry"]
+        errors = retry._supported_errors
+        assert TimeoutError not in errors
+        assert ConnectionError in errors
+        assert BusyLoadingError in errors
+
+    def test_command_preset_keeps_tight_retry_budget(self):
+        retry = PoolConfig.command().kwargs["retry"]
+        assert retry._retries == 3
+        assert retry._backoff._base == 0.01
+        assert retry._backoff._cap == 0.2
+
+
+class TestRetryPolicy:
+    def test_connect_only_is_the_default(self):
+        assert RetryPolicy().mode is RetryMode.CONNECT_ONLY
+
+    def test_idempotent_mode_opt_into_timeouts(self):
+        retry = RetryPolicy(mode=RetryMode.IDEMPOTENT).to_redis_retry()
+        assert TimeoutError in retry._supported_errors
+        assert ConnectionError in retry._supported_errors
+
+    def test_none_disables_retrying(self):
+        retry = RetryPolicy(mode=RetryMode.NONE).to_redis_retry()
+        assert retry._retries == 0
+        assert retry._supported_errors == ()
+
+    def test_custom_retry_passes_through(self):
+        raw = Retry(NoBackoff(), 0, supported_errors=())
+        assert RetryPolicy(custom_retry=raw).to_redis_retry() is raw
+
+    def test_accepts_a_raw_redis_retry(self):
+        raw = Retry(NoBackoff(), 0, supported_errors=())
+        assert PoolConfig(retry=raw).connection_kwargs()["retry"] is raw
+
+
+class TestTypedConfig:
+    def test_typed_settings_and_unknown_keywords_are_split(self):
+        config = PoolConfig.command(socket_timeout=9.0, max_connections=7, flag=True)
+        assert config.socket_timeout == 9.0
+        assert config.extra_kwargs == {"flag": True}
+        forwarded = config.connection_kwargs()
+        assert forwarded["socket_timeout"] == 9.0
+        assert forwarded["max_connections"] == 7
+        assert forwarded["flag"] is True
+
+    def test_unset_typed_settings_are_not_forwarded(self):
+        # None means "leave redis-py's default alone".
+        assert PoolConfig(url="redis://x").connection_kwargs() == {}
+
+    def test_blocking_forwards_an_explicit_none_timeout(self):
+        # RedisCluster defaults to a 5s read timeout; omitting the setting
+        # would cut a long BLOCK short.
+        assert "socket_timeout" in PoolConfig.blocking().connection_kwargs()
+        assert PoolConfig.blocking().connection_kwargs()["socket_timeout"] is None
+
+    def test_named_setting_wins_over_extra_kwargs(self):
+        config = PoolConfig(
+            "redis://x", socket_timeout=4, extra_kwargs={"socket_timeout": 3}
+        )
+        assert config.connection_kwargs()["socket_timeout"] == 4
+
+    def test_extra_kwargs_merge_without_nesting(self):
+        config = PoolConfig("redis://x", extra_kwargs={"flag": 1}, other=2)
+        assert config.extra_kwargs == {"flag": 1, "other": 2}
+        assert "extra_kwargs" not in config.connection_kwargs()
+
+    def test_kwargs_is_a_read_only_compatibility_alias(self):
+        config = PoolConfig.command(socket_timeout=9.0)
+        assert config.kwargs == config.connection_kwargs()
+        config.kwargs["socket_timeout"] = 1.0
+        assert config.socket_timeout == 9.0
+
+    def test_config_is_frozen(self):
+        from dataclasses import FrozenInstanceError
+
+        config = PoolConfig(url="redis://x")
+        with pytest.raises(FrozenInstanceError):
+            config.url = "redis://y"
+
+    def test_url_and_startup_nodes_are_mutually_exclusive(self):
+        with pytest.raises(ValueError, match="not both"):
+            PoolConfig(url="redis://x", startup_nodes=[object()])
+
+    def test_unknown_mode_is_rejected(self):
+        with pytest.raises(ValueError, match="Unknown mode"):
+            PoolConfig(mode="bogus")
+
+    def test_startup_nodes_are_copied(self):
+        nodes = [object()]
+        config = PoolConfig(startup_nodes=nodes)
+        nodes.append(object())
+        assert len(config.connection_kwargs()["startup_nodes"]) == 1
+
+
+class TestClusterBuild:
+    def test_startup_nodes_do_not_pick_up_the_ambient_url(self, monkeypatch):
+        monkeypatch.setenv("REDIS_OM_URL", "redis://env-host:6379?cluster=true")
+        lifecycle = RedisLifecycle(pools={"c": PoolConfig(startup_nodes=[object()])})
+        with mock.patch("aredis_om.lifecycle._build_connection") as build:
+            lifecycle.client("c")
+        assert "url" not in build.call_args.kwargs
+        assert len(build.call_args.kwargs["startup_nodes"]) == 1
+
+    def test_standalone_mode_strips_a_cluster_switch_from_the_ambient_url(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("REDIS_OM_URL", "redis://env-host:6379?cluster=true")
+        lifecycle = RedisLifecycle(pools={"s": PoolConfig(mode="standalone")})
+        with mock.patch("aredis_om.lifecycle._build_connection") as build:
+            lifecycle.client("s")
+        assert build.call_args.kwargs["url"] == "redis://env-host:6379"
+        assert build.call_args.kwargs["cluster"] is False
+
+    def test_cluster_mode_forces_a_cluster_client(self):
+        lifecycle = RedisLifecycle(
+            pools={"c": PoolConfig(mode="cluster", url="redis://k:6379")}
+        )
+        with mock.patch("aredis_om.lifecycle._build_connection") as build:
+            lifecycle.client("c")
+        assert build.call_args.kwargs["cluster"] is True
+
+    def test_plain_pool_keeps_ambient_url_detection(self):
+        lifecycle = RedisLifecycle(pools={"d": PoolConfig(url="redis://k:6379")})
+        with mock.patch("aredis_om.lifecycle._build_connection") as build:
+            lifecycle.client("d")
+        assert "cluster" not in build.call_args.kwargs
+        assert build.call_args.kwargs["url"] == "redis://k:6379"
+
+
+def _closing_client(*errors):
+    """A client whose close raises the given error, in either flavour."""
+    return mock.Mock(
+        aclose=mock.Mock(side_effect=list(errors)),
+        close=mock.Mock(side_effect=list(errors)),
+    )
+
+
+def _close_calls(client):
+    return client.aclose.call_count + client.close.call_count
+
+
+class TestTeardown:
+    def test_shutdown_closes_every_pool_then_raises_the_first_error(self):
+        lifecycle = RedisLifecycle(pools={})
+        first = _closing_client(RuntimeError("first"))
+        second = _closing_client(ValueError("second"))
+        third = _closing_client()
+        for alias, client in (("a", first), ("b", second), ("c", third)):
+            lifecycle.register(alias, client, close_on_exit=True)
+        with pytest.raises(RuntimeError, match="first"):
+            run_sync(lifecycle.shutdown)
+        assert [_close_calls(c) for c in (first, second, third)] == [1, 1, 1]
+
+    def test_failed_shutdown_still_deactivates(self):
+        lifecycle = RedisLifecycle(pools={})
+        lifecycle.register(
+            "a", _closing_client(RuntimeError("boom")), close_on_exit=True
+        )
+        run_sync(lifecycle.startup)
+        with pytest.raises(RuntimeError, match="boom"):
+            run_sync(lifecycle.shutdown)
+        assert get_active() is None
+        from aredis_om.model.model import RedisModelError
+
+        with pytest.raises(RedisModelError, match="shut down"):
+            lifecycle.client("a")
+
+    def test_startup_rolls_back_pools_it_opened(self):
+        # One healthy pool is opened, then a later one fails its ping.
+        lifecycle = RedisLifecycle(
+            pools={
+                "live": PoolConfig(url=redis_url()),
+                "dead": PoolConfig(url="redis://127.0.0.1:59999"),
+            },
+            ping_on_startup=True,
+        )
+        with pytest.raises(Exception):
+            run_sync(lifecycle.startup)
+        assert get_active() is None
+        assert lifecycle._state == "shutdown"
+        # The pool that did open must not be left dangling.
+        assert lifecycle._entries["live"].client is None
+        run_sync(lifecycle.shutdown)
 
 
 class TestOwnership(UnitRegistry):
@@ -158,7 +361,60 @@ class TestAliases(UnitRegistry):
         assert get_active() is None
 
 
-class TestGuards:
+class TestRequireDecoded:
+    def test_undecoded_config_is_rejected_at_bind_time(self):
+        lifecycle = RedisLifecycle(pools={})
+        lifecycle.register("raw", PoolConfig(url="redis://x", decode_responses=False))
+        with pytest.raises(ValueError, match="decode_responses=False"):
+            lifecycle.bind("raw", require_decoded=True)
+
+    def test_off_by_default_for_compatibility(self):
+        lifecycle = RedisLifecycle(pools={})
+        lifecycle.register("raw", PoolConfig(url="redis://x", decode_responses=False))
+        lifecycle.bind("raw")  # does not raise
+
+    def test_lifecycle_level_flag_applies_to_bind_and_string_alias(self):
+        lifecycle = RedisLifecycle(pools={}, require_decoded=True)
+        lifecycle.register("raw", PoolConfig(url="redis://x", decode_responses=False))
+        with pytest.raises(ValueError, match="decode_responses=False"):
+            lifecycle.bind("raw")
+        activate(lifecycle)
+        try:
+            with pytest.raises(ValueError, match="decode_responses=False"):
+                resolve_alias("raw")
+        finally:
+            deactivate(lifecycle)
+
+    def test_registering_an_undecoded_pool_is_still_allowed_under_the_flag(self):
+        # The flag guards what models are handed, not what may be
+        # registered: a raw-bytes pool may be used via lifecycle.client().
+        lifecycle = RedisLifecycle(pools={}, require_decoded=True)
+        lifecycle.register("raw", PoolConfig(url="redis://x", decode_responses=False))
+        assert "raw" in lifecycle._entries
+
+    def test_undecoded_borrowed_client_is_rejected_at_bind_time(self):
+        # redis-py keeps the raw URL string in connection_kwargs
+        # ('False', not False), so the check must normalise it.
+        lifecycle = RedisLifecycle(pools={})
+        external = get_redis_connection(
+            url=redis_url().replace("decode_responses=True", "decode_responses=False")
+        )
+        try:
+            lifecycle.register("ext", external)
+            with pytest.raises(ValueError, match="decode_responses=False"):
+                lifecycle.bind("ext", require_decoded=True)
+        finally:
+            run_sync(aclose_client, external)
+
+    def test_decoded_client_passes(self):
+        lifecycle = RedisLifecycle(pools={})
+        external = get_redis_connection(url=redis_url())
+        try:
+            lifecycle.register("ext", external)
+            lifecycle.bind("ext", require_decoded=True)  # does not raise
+        finally:
+            run_sync(aclose_client, external)
+
     @pytest.mark.skipif(not ASYNC_MODE, reason="event-loop guard is async-only")
     def test_loop_change_recreates_owned_client(self):
         lifecycle = RedisLifecycle(pools={"d": PoolConfig(url=redis_url())})
@@ -249,6 +505,32 @@ class TestGuards:
             with pytest.raises(RedisModelError, match="a fork"):
                 lifecycle.client("ext")
         run_sync(lifecycle.shutdown)
+
+    def test_owned_borrowed_client_is_never_rebuilt_after_fork(self):
+        # owned=True grants permission to close a client on shutdown. It
+        # cannot make a client rebuildable: the lifecycle has no config
+        # for it, so handing it back would reuse the parent's sockets.
+        external = get_redis_connection(url=redis_url())
+        lifecycle = RedisLifecycle(pools={})
+        lifecycle.register("ext", external, owned=True)
+        assert lifecycle._entries["ext"].close_on_exit is True
+        from aredis_om.model.model import RedisModelError
+
+        async def warm_and_fork():
+            await lifecycle.startup()
+            await external.ping()
+            with mock.patch(
+                "aredis_om.lifecycle.os.getpid", return_value=os.getpid() + 1
+            ):
+                with pytest.raises(RedisModelError, match="a fork"):
+                    lifecycle.client("ext")
+            # Give the client back its real pid so shutdown closes it here,
+            # on the loop that owns its sockets.
+            lifecycle._entries["ext"].pid = os.getpid()
+            await lifecycle.shutdown()
+
+        run_sync(warm_and_fork)
+        assert not _pool_has_connections(external)
 
     def test_unused_client_is_adopted_across_loops(self):
         lifecycle = RedisLifecycle(pools={"d": PoolConfig(url=redis_url())})
