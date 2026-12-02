@@ -1,17 +1,17 @@
 ---
 title: Examples
-description: Three full, copy-paste-runnable applications that exercise pyredis-om end-to-end.
+description: Four full, copy-paste-runnable applications that exercise pyredis-om end-to-end.
 ---
 
 # Examples
 
-Three full applications, each chosen to highlight a different surface of
+Four full applications, each chosen to highlight a different surface of
 pyredis-om. Every example is self-contained: copy the file, run it against a
 local Redis 8.x instance, and see real output.
 
 ## Prerequisites
 
-All three examples assume:
+All four examples assume:
 
 - **Python 3.10+**
 - **Redis 8.x** with the search and JSON modules loaded — the easiest path is
@@ -32,6 +32,10 @@ Redis 8.x features (`INCREX`, idempotent `XADD`, `XACKDEL`, atomic CAS).
 They detect the server version and fall back gracefully — they will still
 run, with reduced atomicity, on Redis 8.0+.
 
+[Semantic Support Desk](/examples/semantic_support_desk) additionally needs
+`pyredis-om[redisvl-sql]`, `fastapi`, and `uvicorn`. Its vectorizer is a local
+offline stand-in, so no API key or external service is required.
+
 ## Available examples
 
 | Example | What it showcases |
@@ -39,6 +43,7 @@ run, with reduced atomicity, on Redis 8.0+.
 | [E-commerce Catalog API](/examples/ecommerce_catalog) | `JsonModel` with embedded models, vector KNN search, full-text search, hash field TTL on sessions, bulk `add()`, pipelines, the `migrate` CLI. |
 | [Real-time Order Pipeline](/examples/order_pipeline) | `RedisStream` consumer groups, idempotent produces, `AtomicCounter` rate limiter, `AtomicString` distributed lock, keyspace notifications, bulk deletes. |
 | [Find My Coffee (Geo CLI)](/examples/find_my_coffee) | `HashModel` with `Coordinates`, `GeoFilter`, cursor pagination (signed tokens), bulk `add()` / `get_many()`, weighted `ZUNIONSTORE` ranking, `argparse` CLI. |
+| [Semantic Support Desk](/examples/semantic_support_desk) | `RedisLifecycle` in a FastAPI lifespan, named `PoolConfig` profiles, auto-embedding + raw-text KNN, RedisVL hybrid search and SQL analytics, zero-downtime migrations, OTel, `RedisArray`, `SortedSetOps`, `get_value()`, `default_ttl`. |
 
 ## How to run an example
 

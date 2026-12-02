@@ -1,0 +1,379 @@
+---
+title: Semantic Support Desk
+description: A FastAPI service built on RedisLifecycle — named pools, auto-embedded KNN search, hybrid search, SQL analytics, zero-downtime migrations, and deterministic teardown.
+---
+
+# Semantic Support Desk
+
+A full FastAPI application that uses **`RedisLifecycle`** as its connection
+boundary. It answers support questions from a small article corpus using
+vector KNN and hybrid search, tracks trending queries, and runs SQL analytics
+over the same index. Every pool the app opens is closed on shutdown, and no
+connection is opened at import time.
+
+## Features showcased
+
+- **`RedisLifecycle` in an ASGI lifespan** — `async with lifecycle:` on
+  startup/shutdown
+- **Named workload profiles** — a bounded command pool (`default`) and an
+  isolated analytics pool (`analytics`) with its own `max_connections`
+- **`PoolConfig.command()`** preset (timeouts, jittered retry, health checks)
+- `client_name` stamping as `{app_name}:{alias}` on every managed pool
+- `strict=True` warnings for untracked `get_redis_connection()` calls
+- `ping_on_startup` and opt-in `otel` instrumentation
+- **Auto-embedding** via `Field(vectorizer=..., source=...)` with an offline
+  duck-typed vectorizer (no API key)
+- `Meta.embedding_cache` and raw-text KNN with `text_knn()`
+- **Zero-downtime migrations** (`zero_downtime_migrations=True` +
+  `allow_forward_swap=True`), run as an explicit pre-deploy step, never in
+  the lifespan
+- `JsonModel.get_value()` for a single-field fetch, and `Meta.default_ttl`
+- `RedisArray` ring buffer and `SortedSetOps` `AGGREGATE COUNT` analytics
+- RedisVL `hybrid_search` (`FT.HYBRID`) and `redisvl_sql_query` (SQL over the
+  OM index)
+- Borrowing an existing client with `owned=False` (see [Variations](#variations))
+
+None of these appear in the other three examples.
+
+## Step 1 — Start Redis and install dependencies
+
+```bash
+docker run -d --name redis -p 6379:6379 redis:8-alpine
+
+export REDIS_OM_URL="redis://localhost:6379?decode_responses=True"
+
+pip install 'pyredis-om[redisvl-sql]' fastapi uvicorn
+```
+
+`[redisvl-sql]` pulls in `redisvl` and `sql-redis` for the `/sql` and `/hybrid`
+endpoints. For optional OTel metrics, also install `pyredis-om[otel]` and set
+`ENABLE_OTEL=1`.
+
+## Step 2 — Save the application
+
+Save as `support_desk.py`:
+
+```python
+"""Semantic Support Desk — a pyredis-om application built on RedisLifecycle.
+
+Run:
+    python support_desk.py --migrate      # once, before deploying
+    python support_desk.py --seed
+    uvicorn support_desk:app --reload
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+import os
+import sys
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+from redisvl.query import HybridQuery
+
+from aredis_om import (
+    Field,
+    HashModel,
+    JsonModel,
+    Migrator,
+    PoolConfig,
+    RedisLifecycle,
+    VectorFieldOptions,
+)
+from aredis_om.ai import text_knn
+from aredis_om.model.array import RedisArray
+from aredis_om.model.sorted_set import SortedSetOps
+from aredis_om.redisvl import (
+    get_redisvl_index,
+    hybrid_search,
+    redisvl_sql_query,
+)
+
+REDIS_URL = os.environ.get("REDIS_OM_URL", "redis://localhost:6379")
+DIM = 8
+
+
+class LocalHashVectorizer:
+    """Offline stand-in for a hosted embedding model. No API key, no network."""
+
+    def __init__(self, dim: int = DIM):
+        self.dim = dim
+        self.cache = None
+
+    def embed(self, text: str) -> list[float]:
+        digest = hashlib.sha256(text.encode()).digest()
+        vector = [float(b) / 255.0 for b in digest[: self.dim]]
+        norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+        return [v / norm for v in vector]
+
+    async def aembed(self, text: str) -> list[float]:
+        return self.embed(text)
+
+
+VECTORIZER = LocalHashVectorizer()
+
+lifecycle = RedisLifecycle(
+    app_name="support-desk",
+    pools={
+        "default": PoolConfig.command(url=REDIS_URL, max_connections=50),
+        "analytics": PoolConfig(url=REDIS_URL, max_connections=8, socket_timeout=5.0),
+    },
+    ping_on_startup=True,
+    strict=True,
+    otel=os.environ.get("ENABLE_OTEL") == "1",
+    # run_migrations stays False: schema changes are a pre-deploy step, not
+    # something every replica races on at startup.
+)
+
+
+class Article(JsonModel, index=True):
+    title: str = Field(full_text_search=True)
+    body: str = Field(full_text_search=True)
+    category: str = Field(index=True)
+    embedding: list[float] = Field(
+        [],
+        vector_options=VectorFieldOptions.flat(
+            type=VectorFieldOptions.TYPE.FLOAT32,
+            dimension=DIM,
+            distance_metric=VectorFieldOptions.DISTANCE_METRIC.COSINE,
+        ),
+        vectorizer=VECTORIZER,
+        source="body",
+    )
+
+    class Meta:
+        database = lifecycle.bind("default")
+        index_name = "support_articles"
+        zero_downtime_migrations = True
+        embedding_cache = True
+
+
+class SearchSession(HashModel):
+    query: str
+    hits: int = 0
+
+    class Meta:
+        database = lifecycle.bind("default")
+        default_ttl = 1800
+
+
+class ArticleIn(BaseModel):
+    title: str
+    body: str
+    category: str
+
+
+SEED_ARTICLES = [
+    ("Consumer groups", "XREADGROUP BLOCK lets many workers share a Redis Stream", "streams"),
+    ("Update a payment method", "Open billing settings and replace the expired card", "billing"),
+    ("Reset your password", "Use the forgot-password link and check your inbox", "account"),
+    ("Vector search basics", "KNN with COSINE distance over FLOAT32 embeddings", "search"),
+]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with lifecycle:
+        yield
+
+
+app = FastAPI(title="Semantic Support Desk", lifespan=lifespan)
+
+
+async def prepare_index() -> None:
+    async with lifecycle:
+        await Migrator(allow_forward_swap=True).run()
+
+
+async def seed() -> None:
+    async with lifecycle:
+        for title, body, category in SEED_ARTICLES:
+            article = await Article(title=title, body=body, category=category).save()
+            print(f"seeded {article.pk}: {title}")
+
+
+@app.post("/articles")
+async def add_article(payload: ArticleIn) -> dict[str, Any]:
+    article = await Article(**payload.model_dump()).save()
+    return {"pk": article.pk, "title": article.title, "dimensions": len(article.embedding)}
+
+
+@app.get("/search")
+async def search(q: str, k: int = 5) -> dict[str, Any]:
+    knn = await text_knn(Article, q, field_name="embedding", k=k)
+    hits = await Article.find(knn=knn).all()
+
+    analytics = lifecycle.client("analytics")
+    await RedisArray(analytics, "recent:queries").ring(5, q)
+    await analytics.zincrby("trending:tags", 1, q)
+    session = await SearchSession(query=q, hits=len(hits)).save()
+
+    return {
+        "query": q,
+        "count": len(hits),
+        "titles": [h.title for h in hits],
+        "first_title_via_get_value": (
+            await Article.get_value(hits[0].pk, "title") if hits else None
+        ),
+        "session_pk": session.pk,
+    }
+
+
+@app.get("/trending")
+async def trending() -> dict[str, Any]:
+    ops = SortedSetOps(lifecycle.client("analytics"))
+    return {
+        "tags": await ops.zunion_count_with_scores("trending:tags"),
+        "recent": await RedisArray(
+            lifecycle.client("analytics"), "recent:queries"
+        ).last_items(5),
+    }
+
+
+@app.get("/sql")
+async def sql(category: str = "billing") -> dict[str, Any]:
+    rows = await redisvl_sql_query(
+        Article,
+        "SELECT title, category FROM support_articles WHERE category = :cat",
+        params={"cat": category},
+    )
+    return {"rows": rows}
+
+
+@app.get("/hybrid")
+async def hybrid(q: str = "payment method") -> dict[str, Any]:
+    index = get_redisvl_index(Article)
+    query = HybridQuery(
+        text=q,
+        text_field_name="body_fts",
+        vector_field_name="embedding",
+        vector=VECTORIZER.embed(q),
+    )
+    results = await hybrid_search(index, query)
+    return {"count": len(results), "results": results[:5]}
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    for alias in ("default", "analytics"):
+        raw = await lifecycle.client(alias).execute_command("CLIENT", "INFO")
+        info[alias] = [
+            p for p in raw.replace("\r", "").split(" ") if p.startswith("name=")
+        ]
+    return {"client_names": info, "pools": sorted(lifecycle._entries)}
+
+
+if __name__ == "__main__":
+    if "--migrate" in sys.argv:
+        asyncio.run(prepare_index())
+    elif "--seed" in sys.argv:
+        asyncio.run(seed())
+    else:
+        print(__doc__)
+```
+
+## Step 3 — Migrate and seed
+
+Migrations are deliberately **not** part of the lifespan. Run them once,
+before deploying, so replicas do not race on `FT.ALIASUPDATE`:
+
+```bash
+python support_desk.py --migrate
+python support_desk.py --seed
+```
+
+With `zero_downtime_migrations = True`, `Migrator` creates a versioned
+physical index and points the `support_articles` alias at it. A later schema
+change needs `Migrator(allow_forward_swap=True)` — which is exactly what
+`--migrate` uses — run while only one version of the app is live.
+
+Expected seeding output:
+
+```text
+seeded 01J: Consumer groups
+seeded 01J: Update a payment method
+seeded 01J: Reset your password
+seeded 01J: Vector search basics
+```
+
+Each save auto-fills `embedding` from `body` through the local vectorizer;
+`Meta.embedding_cache = True` caches those vectors in Redis.
+
+## Step 4 — Run the service
+
+```bash
+uvicorn support_desk:app --reload
+```
+
+```bash
+curl -s localhost:8000/health
+# {"client_names":{"default":["name=support-desk:default"],
+#   "analytics":["name=support-desk:analytics"]},
+#  "pools":["analytics","default"]}
+
+curl -s 'localhost:8000/search?q=password%20reset&k=3'
+# {"query":"password reset","count":3,
+#  "titles":["Reset your password","Update a payment method","Consumer groups"],
+#  "first_title_via_get_value":"Reset your password","session_pk":"01J..."}
+
+curl -s localhost:8000/trending
+# {"tags":[["password reset",1]],"recent":["password reset"]}
+
+curl -s 'localhost:8000/sql?category=billing'
+# {"rows":[{"title":"Update a payment method","category":"billing"}]}
+
+curl -s 'localhost:8000/hybrid?q=payment%20method'
+# {"count":4,"results":[{"__key":":...:Article:01J...","__score":"0.03..."}, ...]}
+```
+
+`FT.HYBRID` is experimental in RedisVL; expect a few `UserWarning`s about
+experimental post-processing on the first `/hybrid` call.
+
+On shutdown, `async with lifecycle:` closes **only** the pools it owns,
+deactivates the registry, and shuts down OTel if the lifecycle enabled it.
+A model used after shutdown raises `RedisModelError` instead of silently
+opening a new pool.
+
+## Variations
+
+### Borrow the app's existing client
+
+Mode B — your infrastructure already owns the pool. Pass it in and it is never
+closed:
+
+```python
+from myapp.infrastructure.redis import client  # redis.asyncio.Redis
+
+lifecycle = RedisLifecycle(app_name="support-desk", pools={})
+lifecycle.register("default", client)  # owned=False, never closed
+lifecycle.register("default", client, close_on_exit=True)  # opt in to closing
+```
+
+### String aliases
+
+`Meta.database` also accepts an alias resolved through the active lifecycle:
+
+```python
+class Article(JsonModel, index=True):
+    class Meta:
+        database = "default"
+```
+
+The lifecycle becomes active on `startup()`.
+
+### Tests
+
+Call `await reset_connections()` before an event loop ends so owned pools are
+closed cleanly instead of leaking sockets and raising `ResourceWarning`. See
+[Connection Lifecycle](/lifecycle#closing-pools-before-a-loop-ends).
+
+### Sync mirror
+
+Swap `aredis_om` imports for `redis_om` and use
+`with lifecycle:` instead of `async with`. `PoolConfig.command()` and every
+model API mirror unchanged; `hybrid_search` is async-only.

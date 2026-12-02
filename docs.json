@@ -272,6 +272,11 @@
                     "title": "Find My Coffee (Geo CLI)",
                     "href": "/examples/find_my_coffee",
                     "icon": "mug-hot"
+                },
+                {
+                    "title": "Semantic Support Desk",
+                    "href": "/examples/semantic_support_desk",
+                    "icon": "headset"
                 }
             ]
         },
