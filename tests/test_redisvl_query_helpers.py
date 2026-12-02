@@ -14,6 +14,7 @@ from typing import List
 
 import pytest
 import pytest_asyncio
+import redis
 
 from aredis_om import (
     Field,
@@ -63,7 +64,14 @@ CONNECTION_MATRIX = [
 
 
 def _make_doc(database, index_name: str, cls_name: str = "Doc"):
-    """Build a JsonModel with two vector fields, bound to *database*."""
+    """Build a JsonModel with two vector fields, bound to *database*.
+
+    Every model gets its own key prefix as well as its own index name:
+    indexes are built over a PREFIX, so a shared prefix would make each
+    index see the documents of every other test's model (and a ``DD``
+    teardown would delete them).
+    """
+    model_prefix = f"u9test:{index_name}"
     ns = {
         "JsonModel": JsonModel,
         "Field": Field,
@@ -94,7 +102,7 @@ class {cls_name}(JsonModel, index=True):
     )
 
     class Meta:
-        global_key_prefix = "u9test"
+        global_key_prefix = {model_prefix!r}
         index_name = {index_name!r}
         database = database
 """
@@ -127,7 +135,7 @@ async def _seed(model_cls) -> None:
     await model_cls(
         title="gamma", views=7, emb_a=[0, 0, 1, 0], emb_b=[0, 0, 1, 0]
     ).save()
-    for _ in range(60):
+    for _ in range(200):
         if await model_cls.find().count() == 3:
             return
         await asyncio.sleep(0.05)
@@ -314,11 +322,21 @@ class TestSqlQuery:
     @requires_sql_redis
     @py_test_mark_asyncio
     async def test_sql_redis_options(self, doc_model):
-        rows = await redisvl_sql_query(
-            doc_model,
-            f"SELECT title FROM {doc_model.Meta.index_name}",
-            sql_redis_options={"schema_cache_strategy": "load_all"},
-        )
+        # load_all FT.INFOs every index on the server. Concurrent xdist
+        # workers may drop one mid-scan; sql-redis 0.7.x does not recognize
+        # Redis 8's SEARCH_INDEX_NOT_FOUND, so retry that known race only.
+        for attempt in range(5):
+            try:
+                rows = await redisvl_sql_query(
+                    doc_model,
+                    f"SELECT title FROM {doc_model.Meta.index_name}",
+                    sql_redis_options={"schema_cache_strategy": "load_all"},
+                )
+                break
+            except redis.ResponseError as exc:
+                if "SEARCH_INDEX_NOT_FOUND" not in str(exc) or attempt == 4:
+                    raise
+                await asyncio.sleep(0.1)
         assert len(rows) == 3
 
     @py_test_mark_asyncio
