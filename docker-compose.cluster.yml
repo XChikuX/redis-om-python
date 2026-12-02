@@ -8,6 +8,12 @@
 #                               commands from non-loopback clients.
 #   * `host.docker.internal`    — Docker Desktop / WSL2 host gateway, so
 #                               cluster gossip works on Linux CI runners.
+#   * `--cluster-bus-port-protected-mode no`
+#                             — Redis 8.12 flipped this default to `yes`,
+#                               which makes startup fail with a FATAL config
+#                               error when `tls-cluster` is disabled. The
+#                               cluster bus port here is only reachable from
+#                               the CI host / sibling containers.
 #
 # DO NOT copy these flags into production deployments. Production Redis
 # should bind to private interfaces, keep `protected-mode yes`, and use
@@ -39,6 +45,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7001.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal
@@ -62,6 +69,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7002.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal
@@ -85,6 +93,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7003.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal
@@ -108,6 +117,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7004.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal
@@ -131,6 +141,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7005.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal
@@ -154,6 +165,7 @@ services:
             --appendonly no
             --protected-mode no
             --cluster-enabled yes
+            --cluster-bus-port-protected-mode no
             --cluster-config-file nodes-7006.conf
             --cluster-node-timeout 5000
             --cluster-announce-ip host.docker.internal

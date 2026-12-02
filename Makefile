@@ -5,6 +5,7 @@ UV := $(shell command -v uv 2> /dev/null)
 REDIS_OM_URL ?= redis://localhost:6380?decode_responses=True
 DOCKER_COMPOSE := docker compose
 CLUSTER_COMPOSE := $(DOCKER_COMPOSE) -f docker-compose.cluster.yml
+CLUSTER_NODE_PORTS := 7001 7002 7003 7004 7005 7006
 
 .DEFAULT_GOAL := help
 
@@ -108,27 +109,54 @@ redis:
 redis_cluster:
 	$(CLUSTER_COMPOSE) up -d
 	@echo "Waiting for Redis Cluster nodes to start..."
-	@sleep 5
+	@for attempt in $$(seq 1 60); do \
+		ready=1; \
+		for port in $(CLUSTER_NODE_PORTS); do \
+			if ! docker exec redis-cluster-$$port redis-cli -p $$port ping 2>/dev/null | grep -q "^PONG"; then \
+				ready=0; \
+				break; \
+			fi; \
+		done; \
+		if [ "$$ready" = "1" ]; then \
+			echo "All Redis Cluster nodes are responding to PING."; \
+			break; \
+		fi; \
+		if [ "$$attempt" = "60" ]; then \
+			echo "Redis Cluster nodes failed to start. Container logs:" >&2; \
+			$(CLUSTER_COMPOSE) logs --tail 40 >&2; \
+			exit 1; \
+		fi; \
+		sleep 1; \
+	done
 	# Bootstrap via docker exec so we don't need redis-cli on the host.
 	# The compose file advertises host.docker.internal (resolves to the
 	# Docker host gateway via extra_hosts), so we bootstrap using that
 	# address — reachable from inside any container through the published
 	# ports. Works on Linux CI, WSL2, and Docker Desktop.
+	# The redis-cli output is captured so that a bootstrap failure is
+	# diagnosable from the CI log instead of a bare "failed after retries".
+	# NOTE: comments must stay on their own recipe lines — a "#" inside a
+	# backslash-continued line comments out the rest of the command.
 	@if docker exec redis-cluster-7001 redis-cli -h host.docker.internal -p 7001 cluster info 2>/dev/null | grep -q "cluster_state:ok"; then \
 		echo "Redis Cluster already bootstrapped."; \
 	else \
 		echo "Bootstrapping Redis Cluster topology..."; \
-		# Retry with backoff in case some nodes aren't ready yet \
+		logfile=$$(mktemp); \
 		for backoff in 2 4 8 0; do \
 			sleep "$$backoff"; \
 			if docker exec redis-cluster-7001 redis-cli --cluster create \
 				host.docker.internal:7001 host.docker.internal:7002 host.docker.internal:7003 \
 				host.docker.internal:7004 host.docker.internal:7005 host.docker.internal:7006 \
-				--cluster-replicas 1 --cluster-yes 2>/dev/null; then \
+				--cluster-replicas 1 --cluster-yes > "$$logfile" 2>&1; then \
+				rm -f "$$logfile"; \
 				break; \
 			fi; \
 			if [ "$$backoff" = "0" ]; then \
 				echo "Failed to bootstrap Redis Cluster after retries" >&2; \
+				echo "--- redis-cli --cluster create output ---" >&2; \
+				cat "$$logfile" >&2; \
+				echo "--- redis cluster container logs ---" >&2; \
+				$(CLUSTER_COMPOSE) logs --tail 40 >&2; \
 				exit 1; \
 			fi; \
 		done; \
