@@ -69,7 +69,18 @@ Example::
 
 import datetime
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type, Union
+import re
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+)
 
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 
@@ -551,6 +562,296 @@ async def hybrid_search(
     res = await client.execute_command(*pieces, target_nodes=[node], **options)
     results = ft._parse_results(HYBRID_CMD, res, **options)
     return _convert_and_drop_empty_rows(results.results, "hybrid")
+
+
+_MULTIVECTOR_IMPORT_MESSAGE = (
+    "redis-om's redisvl_multi_vector_search() requires redisvl's "
+    "MultiVectorQuery (redisvl >= 0.27.2). Upgrade redisvl or open an "
+    "issue at https://github.com/redis/redis-om-python."
+)
+
+_SQL_IMPORT_MESSAGE = (
+    "redis-om's redisvl_sql_query() requires redisvl's SQL support "
+    "(the 'sql-redis' package). Install it with: "
+    "pip install 'redisvl[sql-redis]'"
+)
+
+# sql-redis parses the SQL table name as an index identifier, so the
+# model's index name must survive SQL parsing unchanged.
+_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# ``sql-redis``'s eager schema load (``schema_cache_strategy="load_all"``)
+# fetches the schema of *every* index on the server with one concurrent
+# ``FT.INFO`` per index. redis-py pools default to 100 connections, so a
+# server with more than ~100 indexes makes the load fail with
+# ``MaxConnectionsError: Too many connections``. Size the SQL client's pool
+# to the index count plus this headroom so the burst always fits.
+_SQL_POOL_HEADROOM = 10
+_SQL_DEFAULT_POOL_SIZE = 100
+
+
+def _coerce_multi_vectors(vectors: Any) -> Any:
+    """Normalise the accepted ``vectors`` forms for ``MultiVectorQuery``.
+
+    Accepts a redisvl ``Vector``, a sequence of ``Vector`` objects, or a
+    ``{field_name: embedding}`` mapping (the ergonomic form: one entry per
+    vector field). Returns the value redisvl expects.
+    """
+    from redisvl.query.aggregate import Vector
+
+    if isinstance(vectors, Vector):
+        return vectors
+    if isinstance(vectors, Mapping):
+        if not vectors:
+            raise ValueError(
+                "redisvl_multi_vector_search: 'vectors' mapping is empty; "
+                "pass at least one {field_name: embedding} entry."
+            )
+        return [
+            Vector(vector=list(vector), field_name=str(field_name))
+            for field_name, vector in vectors.items()
+        ]
+    if isinstance(vectors, (list, tuple)):
+        if not vectors:
+            raise ValueError(
+                "redisvl_multi_vector_search: 'vectors' is empty; pass at "
+                "least one Vector or {field_name: embedding} entry."
+            )
+        return list(vectors)
+    raise TypeError(
+        "redisvl_multi_vector_search: 'vectors' must be a redisvl Vector, a "
+        "sequence of Vectors, or a {field_name: embedding} mapping; got "
+        f"{type(vectors).__name__}."
+    )
+
+
+async def redisvl_multi_vector_search(
+    model_cls: Type[RedisModel],
+    vectors: Any,
+    *,
+    return_fields: Optional[Sequence[str]] = None,
+    filter_expression: Optional[Any] = None,
+    num_results: int = 10,
+    dialect: int = 2,
+    index: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Run a RedisVL ``MultiVectorQuery`` against an OM model's index.
+
+    RedisVL's multi-vector similarity search (several vector fields scored
+    in one server-side ``FT.AGGREGATE``) has no OM analogue, so this is a
+    thin construct-and-execute wrapper — the query is built from your
+    arguments and the results are returned **unchanged** (same dicts
+    ``index.query(MultiVectorQuery(...))`` returns, including the
+    per-vector ``distance_N`` / ``score_N`` fields and ``combined_score``).
+
+    Args:
+        model_cls: OM model class whose index to query.
+        vectors: One of:
+            - a ``{field_name: embedding}`` mapping (one entry per vector
+              field to combine) — the ergonomic form;
+            - a single redisvl ``Vector``;
+            - a sequence of redisvl ``Vector`` objects.
+        return_fields: Optional field names to return.
+        filter_expression: Optional redisvl filter expression (or raw
+            query string) restricting the candidate documents.
+        num_results: Maximum number of results (redisvl's ``num_results``).
+        dialect: RediSearch query dialect (default ``2``).
+        index: Optional pre-built index (e.g. from
+            :func:`get_redisvl_index`). When omitted, one is built for
+            ``model_cls``.
+
+    Returns:
+        The redisvl result rows, ordered by ``combined_score``.
+
+    Raises:
+        ImportError: If redisvl is missing or lacks ``MultiVectorQuery``.
+        ValueError: If ``vectors`` is empty.
+        TypeError: If ``vectors`` is not an accepted form.
+
+    Example::
+
+        from aredis_om.redisvl import redisvl_multi_vector_search
+
+        rows = await redisvl_multi_vector_search(
+            Doc,
+            {"title_embedding": title_vec, "body_embedding": body_vec},
+            return_fields=["title", "url"],
+            num_results=5,
+        )
+    """
+    _import_redisvl()
+    try:
+        from redisvl.query import MultiVectorQuery
+    except ImportError as e:  # pragma: no cover - guarded for future drift
+        raise ImportError(_MULTIVECTOR_IMPORT_MESSAGE) from e
+    try:
+        coerced = _coerce_multi_vectors(vectors)
+    except ImportError as e:  # pragma: no cover - Vector moved/renamed
+        raise ImportError(_MULTIVECTOR_IMPORT_MESSAGE) from e
+
+    query = MultiVectorQuery(
+        vectors=coerced,
+        return_fields=list(return_fields) if return_fields is not None else None,
+        filter_expression=filter_expression,
+        num_results=num_results,
+        dialect=dialect,
+    )
+    target = index if index is not None else get_redisvl_index(model_cls)
+    return await target.query(query)
+
+
+async def _server_index_count(client: Any) -> Optional[int]:
+    """Number of RediSearch indexes on the server, or ``None`` if unknown.
+
+    Used to size the SQL client's connection pool: ``sql-redis``'s eager
+    schema load opens one connection per server index at once.
+    """
+    try:
+        indexes = await client.execute_command("FT._LIST")
+    except Exception:
+        return None
+    try:
+        return len(indexes)
+    except TypeError:  # pragma: no cover - unexpected reply shape
+        return None
+
+
+async def _sql_client_pool_size(
+    client: Any, sql_redis_options: Optional[Dict[str, Any]]
+) -> Optional[int]:
+    """Resolve the pool size the SQL client needs for *sql_redis_options*.
+
+    Returns ``None`` when the default pool size is enough (i.e. the lazy
+    schema cache strategy), otherwise the index count plus headroom.
+    """
+    if not sql_redis_options:
+        return None
+    if sql_redis_options.get("schema_cache_strategy") != "load_all":
+        return None
+    count = await _server_index_count(client)
+    if count is None:
+        return None
+    return max(_SQL_DEFAULT_POOL_SIZE, count + _SQL_POOL_HEADROOM)
+
+
+async def redisvl_sql_query(
+    model_cls: Type[RedisModel],
+    sql: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    sql_redis_options: Optional[Dict[str, Any]] = None,
+    index: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Run a RedisVL ``SQLQuery`` (SQL against a model's index).
+
+    Translates a SQL ``SELECT`` into Redis search commands via redisvl's
+    ``SQLQuery``/``sql-redis`` and returns the rows unchanged. The SQL
+    table name must be the model's ``Meta.index_name`` — and because SQL
+    identifiers cannot contain the colons OM uses by default, give the
+    model an explicit, SQL-safe index name::
+
+        class Product(JsonModel, index=True):
+            ...
+            class Meta:
+                index_name = "products"
+
+    ``sql-redis``'s executor parses raw RESP2 reply lists, so this helper
+    queries through a same-connection clone pinned to ``protocol=2``
+    (host, port, credentials and ``decode_responses`` are preserved). That
+    makes it work regardless of the model connection's RESP2/RESP3 and
+    decode settings; the index itself is unaffected.
+
+    Args:
+        model_cls: OM model class whose index to query.
+        sql: The ``SELECT`` statement (table = model's ``Meta.index_name``).
+        params: Optional ``{name: value}`` bindings for ``:name``
+            placeholders (vectors, strings, numbers).
+        sql_redis_options: Optional passthrough options for ``sql-redis``
+            (e.g. ``{"schema_cache_strategy": "load_all"}``). The
+            ``"load_all"`` strategy fetches the schema of *every* index on
+            the server concurrently, so the helper sizes the SQL client's
+            connection pool to the server's index count to keep that burst
+            from exhausting the pool.
+        index: Optional pre-built index. When omitted, one is built for
+            ``model_cls`` over the RESP2 clone described above.
+
+    Returns:
+        The result rows as dicts.
+
+    Raises:
+        ImportError: If redisvl or its ``sql-redis`` extra is missing.
+        RedisModelError: If the model is backed by a Redis Cluster client
+            (``sql-redis`` has no cluster routing).
+
+    Example::
+
+        from aredis_om.redisvl import redisvl_sql_query
+
+        rows = await redisvl_sql_query(
+            Product,
+            "SELECT title, price FROM products WHERE price < :max",
+            params={"max": 100},
+        )
+    """
+    _import_redisvl()
+    try:
+        from redisvl.query import SQLQuery
+    except ImportError as e:  # pragma: no cover - guarded for future drift
+        raise ImportError(_SQL_IMPORT_MESSAGE) from e
+
+    query = SQLQuery(sql, params=params, sql_redis_options=sql_redis_options)
+
+    from aredis_om.ai._connection import (
+        is_async_client,
+        resp2_client_for_model,
+    )
+
+    if index is not None:
+        client = getattr(index, "_redis_client", None)
+        if client is None:
+            target = index
+        else:
+            pool_size = await _sql_client_pool_size(client, sql_redis_options)
+            adapted = resp2_client_for_model(
+                client=client,
+                caller="redisvl_sql_query",
+                max_connections=pool_size,
+            )
+            target = (
+                index
+                if adapted is client
+                else type(index)(schema=index.schema, redis_client=adapted)
+            )
+    else:
+        index_name = getattr(model_cls.Meta, "index_name", None)
+        if index_name and not _SQL_IDENTIFIER_RE.match(index_name):
+            from aredis_om.model.model import RedisModelError
+
+            raise RedisModelError(
+                "redisvl_sql_query: the model's index name "
+                f"{index_name!r} is not a SQL identifier (SQL tables cannot "
+                "contain ':' or '.'). Set an explicit SQL-safe name on "
+                "Meta, e.g. class Meta: index_name = 'products'."
+            )
+
+        schema = to_redisvl_schema(model_cls)
+        source_client = model_cls.db()
+        pool_size = await _sql_client_pool_size(source_client, sql_redis_options)
+        client = resp2_client_for_model(
+            model_cls,
+            caller="redisvl_sql_query",
+            max_connections=pool_size,
+        )
+        if is_async_client(client):
+            from redisvl.index import AsyncSearchIndex as index_cls
+        else:
+            from redisvl.index import SearchIndex as index_cls
+        target = index_cls(schema=schema, redis_client=client)
+
+    try:
+        return await target.query(query)
+    except ImportError as e:
+        raise ImportError(_SQL_IMPORT_MESSAGE) from e
 
 
 def _validate_json_schema_overrides(binding_id: str, overrides: Dict[str, Any]) -> None:

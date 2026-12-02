@@ -29,6 +29,8 @@ pip install 'pyredis-om[redisvl]'   # requires redisvl >= 0.27.0
 | `get_redisvl_index(Model, async_client=True)` | Returns a ready-to-use redisvl `AsyncSearchIndex` (or sync `SearchIndex`) wired to the model's `Meta.database`. |
 | `hybrid_search(index, query, timeout=None)` | Runs a redisvl `HybridQuery` (`FT.HYBRID`, Redis 8.4+) with **Redis Cluster support** — redisvl itself cannot route `FT.HYBRID` on a cluster. |
 | `to_redisvl_mcp_config(models, ...)` | Generates a YAML-ready [MCP](https://modelcontextprotocol.io) server config exposing your OM models' indexes to LLM clients (read-only by default). |
+| `redisvl_multi_vector_search(Model, vectors, ...)` | Runs a redisvl `MultiVectorQuery` (several vector fields scored in one query) against the model's index; returns redisvl rows unchanged. |
+| `redisvl_sql_query(Model, sql, ...)` | Runs a redisvl `SQLQuery` (`SELECT`/`WHERE`/`ORDER BY` + `:params`) against the model's index; needs the `redisvl[sql-redis]` extra. |
 
 On top of the escape hatch, the `aredis_om.ai` package wraps redisvl's AI
 extensions with OM-style connection reuse — auto-embedding, semantic
@@ -442,19 +444,59 @@ JWT auth and keep `read_only=True` unless the client is trusted.
 
 ## Advanced queries and the index data plane
 
-Everything else on the returned redisvl index is yours — no OM re-wrap,
-docs show the raw-index path side-by-side where relevant:
+Two redisvl query types have no OM analogue, so OM wraps them as
+construct-and-execute helpers (results returned unchanged); everything
+esse stays on the raw index. Both take your `Model` and wire to its
+`Meta.database`:
+
+```python
+from aredis_om.redisvl import (
+    redisvl_multi_vector_search,
+    redisvl_sql_query,
+)
+
+# Multi-vector similarity — several vector fields scored in one query.
+rows = await redisvl_multi_vector_search(
+    Doc,
+    {"title_embedding": title_vec, "body_embedding": body_vec},
+    return_fields=["title", "url"],
+    num_results=5,
+)
+
+# SQL over the index (needs redisvl[sql-redis]). The SQL table must be
+# the model's Meta.index_name and a plain SQL identifier (no ``:``/``.``):
+#     class Meta:
+#         index_name = "products"
+rows = await redisvl_sql_query(
+    Product,
+    "SELECT title, price FROM products WHERE price < :max",
+    params={"max": 100},
+)
+```
+
+`redisvl_multi_vector_search` accepts a `{field_name: embedding}` mapping
+(the ergonomic form), a single redisvl `Vector`, or a list of them; pass
+`filter_expression=` to pre-filter and `index=` to reuse a built index.
+`redisvl_sql_query` adapts the model's connection to RESP2 reply shapes
+internally, so it works whether `Meta.database` is RESP2/RESP3 and
+decoded/raw; it does **not** support Redis Cluster clients (sql-redis has
+no cluster routing). Both raise a friendly `ImportError` when the needed
+redisvl package/extra is missing.
+
+Everything else on the returned redisvl index is yours — the raw-index
+path side-by-side:
 
 ```python
 index = get_redisvl_index(Doc)
 
-# Multi-vector similarity (multiple vector fields in one query).
-from redisvl.query import MultiVectorQuery
-results = await index.query(MultiVectorQuery(...))
+# Same queries, built and executed manually.
+from redisvl.query import MultiVectorQuery, SQLQuery
+results = await index.query(MultiVectorQuery(vectors=[...]))
+rows = await index.query(SQLQuery("SELECT title FROM products"))
 
-# SQL-style querying over the index (redisvl SQLQuery).
-from redisvl.query import SQLQuery
-rows = await index.query(SQLQuery("SELECT title FROM Doc WHERE views > 10"))
+# Other query types stay raw (no OM wrapper).
+from redisvl.query import VectorQuery, FilterQuery
+results = await index.query(VectorQuery(...))
 
 # Data-plane helpers: batched/paginated search, filter updates.
 results = await index.batch_search([query1, query2])

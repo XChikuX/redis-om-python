@@ -303,3 +303,72 @@ def sync_client_for_model(
     twin = _standalone_sync_twin(client)
     _strip_async_incompatible_pool_kwargs(twin)
     return twin
+
+
+def resp2_client_for_model(
+    model_cls: Optional[Type["RedisModel"]] = None,
+    client: Optional[Any] = None,
+    *,
+    caller: str = "this helper",
+    max_connections: Optional[int] = None,
+) -> Any:
+    """Return a same-flavour client pinned to RESP2 reply shapes.
+
+    redisvl's SQL support delegates to ``sql-redis``, whose executor walks
+    raw ``FT.SEARCH``/``FT.AGGREGATE`` replies as flat RESP2 lists
+    (``raw_result[i]``). On native RESP3 reply shapes that indexing raises
+    ``KeyError: 2`` — redisvl's own ``SearchIndex.from_existing()`` avoids
+    this by pinning ``protocol=2``, and so do we.
+
+    Only the *reply shape* is forced: host, port, credentials, SSL, and
+    ``decode_responses`` are copied verbatim. The client flavour is
+    preserved (async in the async package, sync in the generated mirror).
+    Cluster clients are rejected — ``sql-redis`` has no cluster routing —
+    as are exotic clients whose connection kwargs are unavailable.
+
+    Args:
+        model_cls: OM model class whose ``Meta.database`` to use.
+        client: Optional explicit client; wins over ``model_cls``.
+        caller: Helper name for error messages.
+        max_connections: Optional pool size for the clone. redis-py defaults
+            to 100 connections; sql-redis' eager schema load opens one
+            connection per index on the server at once, so a busy server
+            needs a bigger pool. Ignored for exotic clients (returned as-is).
+    """
+    if client is None:
+        if model_cls is None:
+            from aredis_om.connections import get_redis_connection
+
+            client = get_redis_connection()
+        else:
+            client = model_cls.db()
+
+    if isinstance(client, (redis.cluster.RedisCluster, AsyncRedisCluster)):
+        from aredis_om.model.model import RedisModelError
+
+        raise RedisModelError(
+            f"{caller}: SQL queries are not supported on Redis Cluster "
+            "connections (redisvl's sql-redis executor has no cluster "
+            "routing). Use a standalone Redis instance."
+        )
+
+    kwargs = _connection_kwargs(client)
+    if not kwargs:
+        # Unknown/exotic client (e.g. a test double) — hand it back
+        # untouched rather than inventing a connection to localhost.
+        return client
+
+    if is_async_client(client):
+        import redis.asyncio as aredis
+
+        cloned = _redisvl_clone_kwargs(kwargs, aredis.Redis.__init__)
+        cloned["protocol"] = 2
+        if max_connections is not None:
+            cloned["max_connections"] = max_connections
+        return aredis.Redis(**cloned)
+
+    cloned = _redisvl_clone_kwargs(kwargs, redis.Redis.__init__)
+    cloned["protocol"] = 2
+    if max_connections is not None:
+        cloned["max_connections"] = max_connections
+    return redis.Redis(**cloned)
