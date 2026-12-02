@@ -1,6 +1,6 @@
 [project]
 name = "pyredis-om"
-version = "0.13.0"
+version = "0.14.0"
 description = "An unoffical (and better) drop-in replacement for `redis-om`, built out of frustration."
 authors = [
     { name = "Srikanth", email = "oss@psync.club" },
@@ -47,6 +47,9 @@ redisvl = [
 redisvl-sql = [
     "redisvl>=0.27.2",
     "sql-redis>=0.7.0,<1.0.0"
+]
+otel = [
+    "redis[otel]",
 ]
 
 [project.urls]

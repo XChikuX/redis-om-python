@@ -7,6 +7,8 @@ description: Configure Redis OM via REDIS_OM_URL, custom connection objects, clu
 
 You can control how Redis OM connects to Redis with the `REDIS_OM_URL` environment variable, or by manually constructing Redis client objects.
 
+For applications, see [Connection Lifecycle](/lifecycle) for named pools, ownership tracking, and deterministic teardown with `RedisLifecycle`.
+
 ## Environment Variable
 
 By default, Redis OM tries to connect to Redis on your localhost at port 6379. Most local install methods will result in Redis running at this location, in which case you don't need to do anything special for Redis OM to connect to Redis.

@@ -4131,6 +4131,12 @@ class RedisModel(BaseModel, abc.ABC, metaclass=ModelMeta):
         database = getattr(cls.Meta, "database", None)
         if database is None:
             database = getattr(cls._meta, "database", None)
+        if isinstance(database, str):
+            from ..lifecycle import resolve_alias
+
+            return resolve_alias(database)
+        if getattr(database, "_om_registry_provider", False):
+            return database()
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:

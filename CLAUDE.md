@@ -30,12 +30,21 @@ Object mapping library for Redis built on Pydantic v2, utilizing Redis Search an
 
 * **RESP3 Shim:** `aredis_om/model/resp3_shim.py` normalizes RESP3 dicts from `FT.SEARCH`, `FT.AGGREGATE`, and `WITHCURSOR` to RESP2 flat-pair shapes. (Tested in `tests/test_protocol_compat.py`, `negotiation`, `resp3_shim`, `benchmark`).
 
+### Sync Generation (unasync)
+
+* **Read `unasync.Rule` and `_ASYNC_TO_SYNC` before planning any change that must mirror into `redis_om/`.** unasync rewrites whole tokens only, so string keys like `".aclose()"` in `ADDITIONAL_REPLACEMENTS` never match anything. Verified dead.
+* Mirror-safe tools: a bare-token rule (e.g. `"aclose_client": "close_client"`, `"AsyncMock": "MagicMock"`), a per-file string fix in `POST_SYNC_FIXES`, or `skipif(not ASYNC_MODE)` for async-only tests.
+* `mock.patch("aredis_om....")` targets are string literals; unasync leaves the async prefix, so rewrite them in `POST_SYNC_FIXES`.
+* Tests shared by both flavours must not call `asyncio.run(...)` directly (it becomes `asyncio.run(None)` in the mirror); use the `run_sync` helper pattern from `tests/test_lifecycle.py`.
+* `redis-py` differs between flavours: the sync pool resets itself on fork, the async pool does not; sync `RedisCluster` connects eagerly, async defers to the first command. Verify against the installed redis-py before relying on either.
+
 ### Repository Structure
 
 ```text
 aredis_om/                 # Async source of truth
 ├── model/                 # Core models, queries, migrations, rendering, escaping, encoders
 ├── connections.py         # Redis(Cluster) connection factories
+├── lifecycle.py           # Named pool registry, ownership, fork/loop guards
 ├── checks.py              # Command capability checks/cache
 ├── _compat.py             # Pydantic v2 shims
 └── util.py                # Type helpers
@@ -61,6 +70,10 @@ docker-compose(.cluster).yml # Single-node (6380/6381) and 6-node Cluster
 
 
 5. **Stale Tools:** `tox.ini` is not used by CI (which uses `uv` + `Makefile` directly). It still declares a `uv`-based tox env for local use but is not a gating path.
+
+### Estimates
+
+* Do not give a calendar range for single-writer work with nothing to wait on. State what is verified, what is not, and size only the verified part. Unverified internals (redis-py, unasync, CI) carry the risk, not the calendar.
 
 ## 3. Core Architecture
 

@@ -71,6 +71,11 @@
                     "title": "Connecting to Redis",
                     "href": "/connections",
                     "icon": "plug"
+                },
+                {
+                    "title": "Connection Lifecycle",
+                    "href": "/lifecycle",
+                    "icon": "power-off"
                 }
             ]
         },
@@ -96,7 +101,7 @@
                 {
                     "title": "Error Messages",
                     "href": "/errors",
-                    "icon": "alert-triangle"
+                    "icon": "triangle-exclamation"
                 }
             ]
         },

@@ -16,6 +16,15 @@ from .exceptions import (
     WatchError,
 )
 from .hotkeys import HotKeysSnapshot, has_hotkeys, hotkeys_snapshot
+from .lifecycle import (
+    PoolConfig,
+    RedisLifecycle,
+    activate,
+    client,
+    deactivate,
+    get_active,
+    reset_connections,
+)
 from .model.array import RedisArray
 from .model.atomic_string import AtomicString, msetex
 from .model.bitmap import BitmapOps, has_bitmap_ops

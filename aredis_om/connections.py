@@ -1,10 +1,19 @@
 import os
-from typing import Union
+from typing import Callable, Optional, Union
 
 from . import redis
 
+# Set by a strict ``RedisLifecycle`` to warn about untracked pools.
+_strict_hook: Optional[Callable[[], None]] = None
+
 
 def get_redis_connection(**kwargs) -> Union[redis.Redis, redis.RedisCluster]:
+    if _strict_hook is not None:
+        _strict_hook()
+    return _build_connection(**kwargs)
+
+
+def _build_connection(**kwargs) -> Union[redis.Redis, redis.RedisCluster]:
     # Strip caller-provided kwargs from URL query string to prevent
     # query-string arguments from overriding explicit arguments.
     # Library defaults still defer to URL; only explicit caller args are stripped.

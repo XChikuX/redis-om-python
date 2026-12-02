@@ -1,0 +1,173 @@
+---
+title: Connection Lifecycle
+description: Named connection pools, ownership tracking, and deterministic teardown with RedisLifecycle.
+---
+
+# Connection Lifecycle
+
+`RedisLifecycle` is an opt-in registry for named connection pools. It resolves
+pools lazily for `Meta.database`, tracks which pools it owns, and closes the
+owned ones on shutdown. `get_redis_connection()` keeps working unchanged for
+scripts and notebooks.
+
+```python
+from contextlib import asynccontextmanager
+
+from aredis_om import HashModel, PoolConfig, RedisLifecycle
+
+lifecycle = RedisLifecycle(
+    app_name="checkout-api",
+    pools={
+        "default": PoolConfig.command(url="redis://localhost:6379"),
+        "streams": PoolConfig.blocking(url="redis://localhost:6379", max_connections=10),
+    },
+)
+
+
+class Order(HashModel):
+    customer_id: str
+
+    class Meta:
+        database = lifecycle.bind("default")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with lifecycle:
+        yield
+```
+
+Nothing connects at import time or when `bind()` is called. Each pool is built
+the first time a model touches it, and `client_name` is stamped as
+`{app_name}:{alias}`.
+
+## Pool presets
+
+| Preset | Use | Defaults |
+| --- | --- | --- |
+| `PoolConfig.command()` | Request-path commands | `socket_connect_timeout=1.0`, `socket_timeout=2.0`, `health_check_interval=30`, 3 jittered connect retries |
+| `PoolConfig.blocking()` | `XREADGROUP ... BLOCK` consumers | `socket_timeout=None` |
+
+Every keyword overrides a default. Give blocking consumers their own pool so a
+long `BLOCK` never starves `Model.find()`.
+
+```python
+PoolConfig.blocking(url=..., max_connections=10, socket_timeout=15.0)
+```
+
+A plain `PoolConfig(url=...)` forwards every keyword to
+`get_redis_connection()`.
+
+## Borrowing an existing client
+
+If your application already builds its own `redis-py` client, register it.
+Borrowed clients are never closed by `pyredis-om`.
+
+```python
+lifecycle.register("default", existing_client)  # owned=False, never closed
+lifecycle.register("default", existing_client, close_on_exit=True)  # closed on exit
+```
+
+## Startup options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `ping_on_startup` | `False` | Ping every pool in `startup()` |
+| `otel` | `False` | Call `enable_observability()` once. Disabled again on shutdown only if the lifecycle enabled it. |
+| `run_migrations` | `False` | Run `Migrator` at startup |
+| `strict` | `False` | Warn once when `get_redis_connection()` creates an untracked pool |
+
+Migrations stay off by default so replicas in a rolling deploy do not race on
+schema changes. Run the `migrate` CLI or your `FT.ALIASUPDATE` step separately.
+
+`otel=True` needs the extra: `pip install 'pyredis-om[otel]'`.
+
+## String aliases
+
+`Meta.database` accepts an alias that resolves through the active lifecycle.
+The lifecycle becomes active on `startup()`.
+
+```python
+class Order(HashModel):
+    class Meta:
+        database = "default"
+```
+
+With no active lifecycle this raises `RedisModelError` at the first query.
+
+## Fork and event-loop safety
+
+Each pool records the process ID and event loop that created it.
+
+- **Owned pool, fork or loop changed:** the pool is replaced with a fresh one.
+- **Borrowed client, fork or loop changed, and it has open sockets:** raises
+  `RedisModelError`. Register a fresh client. `pyredis-om` never rebuilds a
+  pool your application owns.
+- **No open sockets yet:** the client is adopted as-is.
+
+A borrowed client that has never connected is safe after a fork, so it is not
+rejected.
+
+### Closing pools before a loop ends
+
+Sockets belong to their event loop. When a pool outlives its loop,
+`pyredis-om` cannot close it and emits a `ResourceWarning`. Call
+`reset_connections()` while the loop is still running:
+
+```python
+@pytest_asyncio.fixture
+async def redis_lifecycle():
+    async with RedisLifecycle(pools={"default": PoolConfig(url=REDIS_OM_URL)}):
+        yield
+```
+
+For a module-scoped lifecycle shared across loops:
+
+```python
+@pytest.fixture(autouse=True)
+async def reset_pools():
+    yield
+    await reset_connections()
+```
+
+`reset_connections()` closes owned pools and leaves borrowed clients alone.
+
+## Sync mode
+
+`redis_om` exposes the same API with `with` instead of `async with`:
+
+```python
+from redis_om import HashModel, PoolConfig, RedisLifecycle
+
+lifecycle = RedisLifecycle(pools={"default": PoolConfig.command(url=REDIS_OM_URL)})
+
+with lifecycle:
+    ...
+```
+
+Two differences from async mode:
+
+- **Cluster pools connect eagerly.** `redis.RedisCluster` opens its connection
+  when it is built, so a cluster pool in the sync registry connects on first
+  resolve rather than on first command.
+- **No event-loop guard.** Sync clients are not bound to a loop. The fork guard
+  still applies.
+
+## Use after shutdown
+
+After `shutdown()` the lifecycle is deactivated. Resolving a pool raises
+`RedisModelError` instead of silently opening a new pool, so background work
+that outlives the lifespan fails loudly. Call `startup()` to restart it.
+
+## API
+
+| Name | Purpose |
+| --- | --- |
+| `RedisLifecycle(pools=..., app_name=...)` | Create the registry |
+| `lifecycle.register(alias, target, owned=..., close_on_exit=...)` | Add a `PoolConfig` or an existing client |
+| `lifecycle.bind(alias)` | Provider for `Meta.database` |
+| `lifecycle.client(alias)` | Resolve an alias directly |
+| `await lifecycle.startup()` | Activate and prepare pools |
+| `await lifecycle.shutdown()` | Close owned pools. Idempotent. |
+| `await lifecycle.reset_connections()` | Close owned pools, keep the lifecycle active |
+| `await reset_connections()` | Reset the active lifecycle. No-op when none is active. |

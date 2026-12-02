@@ -46,6 +46,9 @@ ADDITIONAL_REPLACEMENTS = {
     # ``SyncMock`` does not exist. Override it for the mock class used in
     # tests so the sync mirror uses ``MagicMock``.
     "AsyncMock": "MagicMock",
+    # Bare tokens only: unasync matches whole tokens, so ".aclose()" never
+    # matches. This rewrites every use of the async close helper.
+    "aclose_client": "close_client",
 }
 
 
@@ -136,6 +139,13 @@ POST_SYNC_FIXES = {
         "import asyncio": "import time",
         "asyncio.sleep(": "time.sleep(",
     },
+    # The async close helper renames to ``close_client`` via the token rule;
+    # its body must then call the method that exists on the sync client.
+    "redis_om/lifecycle.py": {
+        "    client.aclose()": "    client.close()",
+        # Sync has no event loop, so the loop-scheduling branch is dead code.
+        "    if loop is not None and not loop.is_closed():\n        loop.create_task(close_client(client))\n        return": "    if False:\n        return",
+    },
     # Convert polling loop from asyncio.sleep to time.monotonic/sleep.
     "redis_om/model/migrations/migrator.py": {
         "import asyncio": "import time\n",
@@ -170,6 +180,15 @@ POST_SYNC_FIXES = {
         "        migration_task = asyncio.create_task(\n            Migrator(conn=redis, allow_forward_swap=True).run()\n        )": "        Migrator(conn=redis, allow_forward_swap=True).run()",
         "        migration_task\n": "",
         "conn.aclose()": "conn.close()",
+    },
+    # Lifecycle hook tests patch dotted targets inside string literals, which
+    # unasync leaves pointing at the async package.
+    "tests_sync/test_lifecycle.py": {
+        "aredis_om.observability.": "redis_om.observability.",
+        "aredis_om.lifecycle.": "redis_om.lifecycle.",
+        "aredis_om.model.migrations.migrator.": (
+            "redis_om.model.migrations.migrator."
+        ),
     },
     # Update docstring to reflect the sync nature of the marker.
     "tests_sync/conftest.py": {

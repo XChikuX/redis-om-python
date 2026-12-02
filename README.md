@@ -77,6 +77,7 @@ The current release includes:
 - **RedisVL escape hatch** (`to_redisvl_schema`, `get_redisvl_index`, cluster-aware `hybrid_search` for `FT.HYBRID`, `redisvl_multi_vector_search`, `redisvl_sql_query`) — use the full redisvl query API directly from your OM models; optional extra `pip install 'pyredis-om[redisvl]'` (add `[redisvl-sql]` for SQL support, `sql-redis>=0.7.0,<1.0.0`) — see [`docs/redisvl.mdx`](docs/redisvl.mdx)
 - **AI extensions (RedisVL-powered)** — auto-embedding via `Field(vectorizer=..., source=...)` with `Meta.embedding_cache`, raw-text KNN (`text_knn`), semantic LLM cache, message history, semantic router, reranking, SVS-VAMANA vectors + compression advisor, and an MCP server config generator — optional extra `pip install 'pyredis-om[redisvl]'` — see [`docs/redisvl.mdx`](docs/redisvl.mdx)
 - **OpenTelemetry observability** wrapper around redis-py 8.0 instrumentation — see [`docs/observability.mdx`](docs/observability.mdx)
+- **Connection lifecycle** (`RedisLifecycle`, `PoolConfig`) — named pools, borrowed vs. owned clients, fork and event-loop guards, deterministic teardown — see [`docs/lifecycle.mdx`](docs/lifecycle.mdx)
 
 ## ⚡ Why `execute_command`?
 
