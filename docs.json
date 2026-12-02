@@ -117,7 +117,7 @@
                 {
                     "title": "Streams",
                     "href": "/streams",
-                    "icon": "stream"
+                    "icon": "wave-square"
                 },
                 {
                     "title": "Geospatial Queries",
@@ -225,7 +225,7 @@
                 {
                     "title": "RedisVL Integration",
                     "href": "/redisvl",
-                    "icon": "sparkles"
+                    "icon": "wand-magic-sparkles"
                 },
                 {
                     "title": "Pending Features (via RedisVL)",
