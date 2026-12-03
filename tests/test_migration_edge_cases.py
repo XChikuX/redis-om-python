@@ -108,6 +108,26 @@ def snapshot():
     _restore_registry(snap)
 
 
+def _patch_commands(conn, **answers):
+    """Answer the named commands (``ft_info`` → ``FT.INFO``) with fixed replies.
+
+    An ``Exception`` reply is raised. Commands without an answer go to the
+    real connection.
+    """
+    routed = {name.upper().replace("_", "."): reply for name, reply in answers.items()}
+    real = conn.execute_command
+
+    async def execute_command(*args, **kwargs):
+        reply = routed.get(str(args[0]).upper()) if args else None
+        if reply is None:
+            return await real(*args, **kwargs)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return patch.object(conn, "execute_command", new=execute_command)
+
+
 # ── _wait_for_index tests ─────────────────────────────────────────────
 
 
@@ -125,12 +145,7 @@ async def test_wait_for_index_timeout(conn: redis.Redis):
     await conn.execute_command("FT.CREATE", index_name, "SCHEMA", "name", "TAG")
 
     try:
-        with patch.object(conn, "ft") as mock_ft:
-            # Make FT.INFO always raise — simulating index never becoming visible
-            mock_ft.return_value.info = AsyncMock(
-                side_effect=redis.ResponseError("busy")
-            )
-
+        with _patch_commands(conn, ft_info=redis.ResponseError("busy")):
             with patch("aredis_om.model.migrations.migrator.log") as mock_log:
                 # Should not raise; should log warning
                 await _wait_for_index(conn, index_name, timeout=0.1)
@@ -158,12 +173,7 @@ async def test_wait_for_index_invalid_percent_indexed(conn: redis.Redis):
     await conn.execute_command("FT.CREATE", index_name, "SCHEMA", "name", "TAG")
 
     try:
-        with patch.object(conn, "ft") as mock_ft:
-            # Return a non-numeric percent_indexed — should not crash
-            mock_ft.return_value.info = AsyncMock(
-                return_value={"percent_indexed": "not_a_number"}
-            )
-
+        with _patch_commands(conn, ft_info=["percent_indexed", "not_a_number"]):
             # Should not raise — ValueError is caught internally
             await _wait_for_index(conn, index_name, timeout=0.2)
     finally:
@@ -239,10 +249,7 @@ async def test_resolve_alias_or_index_returns_none_when_index_name_missing(
     await conn.execute_command("FT.CREATE", index_name, "SCHEMA", "name", "TAG")
 
     try:
-        with patch.object(conn, "ft") as mock_ft:
-            # Return dict without index_name
-            mock_ft.return_value.info = AsyncMock(return_value={})
-
+        with _patch_commands(conn, ft_info=[]):
             is_alias, resolved = await _resolve_alias_or_index(conn, index_name)
             assert is_alias is False
             assert resolved is None
@@ -265,12 +272,7 @@ async def test_resolve_alias_or_index_handles_bytes_index_name(conn: redis.Redis
     await conn.execute_command("FT.CREATE", index_name, "SCHEMA", "name", "TAG")
 
     try:
-        with patch.object(conn, "ft") as mock_ft:
-            # Return bytes index_name (RESP3 shape)
-            mock_ft.return_value.info = AsyncMock(
-                return_value={"index_name": b"test_resolve_bytes_idx"}
-            )
-
+        with _patch_commands(conn, ft_info=[b"index_name", b"test_resolve_bytes_idx"]):
             is_alias, resolved = await _resolve_alias_or_index(conn, index_name)
             assert is_alias is False
             assert resolved == "test_resolve_bytes_idx"
@@ -330,16 +332,14 @@ async def test_create_index_raises_on_unexpected_error(conn: redis.Redis):
         pass
 
     try:
-        with patch.object(conn, "ft") as mock_ft:
-            mock_ft.return_value.info = AsyncMock(
-                side_effect=redis.ResponseError("not found")
-            )
-
-            with patch.object(conn, "execute_command") as mock_exec:
-                mock_exec.side_effect = redis.ResponseError("some other error")
-                with pytest.raises(redis.ResponseError) as exc_info:
-                    await create_index(conn, index_name, "SCHEMA name TAG", "abc123")
-                assert "some other error" in str(exc_info.value)
+        with _patch_commands(
+            conn,
+            ft_info=redis.ResponseError("not found"),
+            ft_create=redis.ResponseError("some other error"),
+        ):
+            with pytest.raises(redis.ResponseError) as exc_info:
+                await create_index(conn, index_name, "SCHEMA name TAG", "abc123")
+            assert "some other error" in str(exc_info.value)
     finally:
         try:
             await conn.ft(index_name).dropindex(delete_documents=False)
@@ -353,9 +353,6 @@ async def test_create_index_raises_on_unexpected_error(conn: redis.Redis):
 async def test_create_physical_index_raises_on_db_nonzero(conn: redis.Redis):
     """create_physical_index raises MigrationError when db > 0."""
     mock_conn = AsyncMock()
-    mock_conn.ft.return_value.info = AsyncMock(
-        side_effect=redis.ResponseError("not found")
-    )
     mock_conn.connection_pool.connection_kwargs = {"db": 1}
 
     from aredis_om.model.migrations.migrator import MigrationError

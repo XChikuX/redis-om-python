@@ -40,6 +40,7 @@ from aredis_om import (
     get_redis_connection,
 )
 from aredis_om.redisvl import get_redisvl_index, hybrid_search, to_redisvl_schema
+from aredis_om.model.resp3_shim import ft_info
 from aredis_om.util import ASYNC_MODE
 
 from ._sync_redis import has_redis_json
@@ -412,7 +413,7 @@ class TestToRedisvlSchemaFieldMapping:
         index = get_redisvl_index(json_field_mapping_model)
         await index.create()
         try:
-            info = await redis.ft(index.schema.index.name).info()
+            info = await ft_info(redis, index.schema.index.name)
             vector_attrs = None
             for entry in info["attributes"]:
                 # RESP2 returns flat [k, v, k, v, ...] lists; RESP3 (and

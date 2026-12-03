@@ -59,6 +59,7 @@ from .render_tree import render_tree
 from .resp3_shim import (
     _decode_dict_keys,
     extract_key_from_row,
+    ft_info,
     is_resp3_search_response,
     split_cursor_response,
     split_search_response,
@@ -4250,7 +4251,7 @@ class RedisModel(BaseModel, abc.ABC, metaclass=ModelMeta):
     @classmethod
     async def check_index_health(cls) -> Optional[Dict[str, Any]]:
         try:
-            index_info = await cls.db().ft(cls.Meta.index_name).info()
+            index_info = await ft_info(cls.db(), cls.Meta.index_name)
         except (AttributeError, redis.ResponseError):
             return None
 

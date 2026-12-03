@@ -52,6 +52,7 @@ from aredis_om.model.migrations.migrator import (
     physical_index_name,
 )
 from aredis_om.model.model import model_registry
+from aredis_om.model.resp3_shim import ft_info
 
 from .conftest import py_test_mark_asyncio
 
@@ -196,7 +197,7 @@ async def _ft_list(conn) -> List[str]:
 
 async def _alias_target(conn, name: str) -> Optional[str]:
     try:
-        info = await conn.ft(name).info()
+        info = await ft_info(conn, name)
     except Exception:
         return None
     underlying = info.get("index_name")

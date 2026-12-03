@@ -286,6 +286,29 @@ def split_cursor_response(raw: Any, protocol: Optional[int] = None) -> Tuple[Any
     return [], cursor_id
 
 
+def parse_ft_info_response(raw: Any) -> Dict[str, Any]:
+    """Normalise a raw ``FT.INFO`` reply to a top-level dict.
+
+    RediSearch answers with a flat pair list on RESP2 and a map on RESP3.
+    Valkey Search answers with a flat pair list on both protocols, so the
+    shape of the reply decides how it is parsed.
+    """
+    if isinstance(raw, dict):
+        return {_decode_text(key): value for key, value in raw.items()}
+    if not isinstance(raw, (list, tuple)):
+        return {}
+    return {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+
+
+async def ft_info(conn: Any, index_name: Any) -> Dict[str, Any]:
+    """``FT.INFO`` for ``index_name`` as a dict, on Redis and Valkey.
+
+    Raises ``redis.ResponseError`` when the index does not exist.
+    """
+    raw = await conn.execute_command("FT.INFO", index_name)
+    return parse_ft_info_response(raw)
+
+
 def extract_key_from_row(row: Sequence[Any]) -> Optional[str]:
     """Return the ``__key`` value from a normalised FT.AGGREGATE row.
 

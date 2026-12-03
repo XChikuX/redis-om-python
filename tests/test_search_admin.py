@@ -8,6 +8,7 @@ import pytest
 
 from aredis_om import get_redis_connection
 from aredis_om.model.search_admin import has_ft_aliaslist, list_index_aliases
+from aredis_om.model.resp3_shim import ft_info
 
 from .conftest import py_test_mark_asyncio
 
@@ -75,7 +76,7 @@ class TestListIndexAliases:
                         alias_b.encode(),
                     }
                     # Reverse direction: the alias resolves to the index.
-                    info = await db.ft(alias_a).info()
+                    info = await ft_info(db, alias_a)
                     assert (
                         info.get("index_name") == physical
                         or info.get(b"index_name") == physical.encode()

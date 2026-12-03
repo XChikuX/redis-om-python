@@ -33,6 +33,7 @@ from aredis_om.model.migrations.migrator import (
     physical_index_name,
 )
 from aredis_om.model.model import model_registry
+from aredis_om.model.resp3_shim import ft_info
 
 
 # These tests share fixed index names (``alias_person_test`` etc.)
@@ -195,7 +196,7 @@ async def _ft_list(conn) -> List[str]:
 
 async def _alias_target(conn, alias: str) -> Optional[str]:
     try:
-        info = await conn.ft(alias).info()
+        info = await ft_info(conn, alias)
     except Exception:
         return None
     name = info.get("index_name")
@@ -259,7 +260,7 @@ async def _wait_for_index_sync(conn, index_name: str, timeout: float = 10.0):
     deadline = asyncio.get_event_loop().time() + timeout
     while asyncio.get_event_loop().time() < deadline:
         try:
-            info = await conn.ft(index_name).info()
+            info = await ft_info(conn, index_name)
         except Exception:
             await asyncio.sleep(0.05)
             continue
@@ -490,7 +491,7 @@ async def test_adopt_legacy_physical_index(clean_person_index):
         await legacy_person.save()
 
         # Sanity: legacy index is queryable under its own name.
-        info = await redis.ft(alias).info()
+        info = await ft_info(redis, alias)
         assert info["index_name"] == alias
 
         # Run the alias-aware migrator with V1 in the registry.

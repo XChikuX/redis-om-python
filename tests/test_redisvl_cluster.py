@@ -35,6 +35,7 @@ except ImportError:  # pragma: no cover - dev extras always include redisvl
 
 from aredis_om import Field, JsonModel, VectorFieldOptions
 from aredis_om.model.migrations.migrator import _list_indexes
+from aredis_om.model.resp3_shim import ft_info
 from aredis_om.redisvl import get_redisvl_index, hybrid_search
 
 pytestmark = [
@@ -109,7 +110,7 @@ async def _wait_indexed(conn, index_name: str, timeout: float = INDEXED_TIMEOUT)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            info = await conn.ft(index_name).info()
+            info = await ft_info(conn, index_name)
         except Exception:
             await asyncio.sleep(0.05)
             continue

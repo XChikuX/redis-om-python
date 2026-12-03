@@ -217,34 +217,37 @@ async def hotkeys_snapshot(
 # ── capability probe ────────────────────────────────────────────────────
 
 
-def _command_info_present(info: Any, name: str) -> bool:
-    """Return True if a COMMAND INFO reply contains ``name``.
+_HOTKEYS_CYCLE_SUBCOMMANDS = ("start", "get", "stop", "reset")
 
-    Handles both RESP2 ``[[name, ...]]`` and RESP3 / redis-py 8
-    ``{name: {...}}`` shapes.
-    """
-    if not info:
-        return False
-    name = name.lower()
+
+def _command_names(info: Any) -> set[str]:
+    """Return every command name in a COMMAND INFO reply, subcommands included."""
+    names: set[str] = set()
     if isinstance(info, dict):
-        return name in {k.lower() for k in info.keys()}
-    # RESP2 list: ``[entry_or_none, ...]``.
-    for entry in info:
-        if entry is None:
-            continue
-        if isinstance(entry, (list, tuple)) and entry:
-            if str(entry[0]).lower() == name:
-                return True
-    return False
+        entries: list[Any] = []
+        for name, entry in info.items():
+            names.add(_str(name).lower())
+            if isinstance(entry, dict):
+                entries.extend(entry.get("subcommands") or [])
+        info = entries
+    if isinstance(info, (list, tuple)):
+        for entry in info:
+            if isinstance(entry, (list, tuple)) and entry:
+                names.add(_str(entry[0]).lower())
+    return {name.split("|", 1)[1] if "|" in name else name for name in names}
 
 
 async def has_hotkeys(db: Any) -> bool:
-    """Return ``True`` if the server supports ``HOTKEYS`` (Redis 8.6+)."""
+    """Return ``True`` if the server supports the full ``HOTKEYS`` cycle.
+
+    Redis 8.6+ provides ``START``/``GET``/``STOP``/``RESET``. Valkey 9 ships
+    only ``GET``/``HELP``/``RESET``, for which this returns ``False``.
+    """
     try:
         info = await db.execute_command("COMMAND", "INFO", "HOTKEYS")
-        return bool(_command_info_present(info, "hotkeys"))
     except Exception:
         return False
+    return set(_HOTKEYS_CYCLE_SUBCOMMANDS) <= _command_names(info)
 
 
 # ── parsing ─────────────────────────────────────────────────────────────

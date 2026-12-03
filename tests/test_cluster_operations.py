@@ -52,6 +52,7 @@ from aredis_om import (
     get_redis_connection,
 )
 from aredis_om.model.model import model_registry
+from aredis_om.model.resp3_shim import ft_info
 
 from .conftest import py_test_mark_asyncio
 
@@ -1444,7 +1445,7 @@ async def test_cluster_migration_creates_indexes(cluster_conn):
 
     # Verify index exists
     try:
-        info = await cluster_conn.ft(MigrTestJson.Meta.index_name).info()
+        info = await ft_info(cluster_conn, MigrTestJson.Meta.index_name)
         assert info is not None
     except Exception as e:
         pytest.fail(f"Index not created on cluster: {e}")

@@ -12,6 +12,7 @@ from aredis_om import EmbeddedJsonModel, Field, HashModel, JsonModel, Migrator
 from aredis_om.checks import clear_command_cache, has_redis_json, has_redisearch
 from aredis_om.connections import get_redis_connection
 from aredis_om.model import model as model_module
+from aredis_om.model.resp3_shim import ft_info
 from aredis_om.model.cli import migrate as migrate_cli_module
 from aredis_om.model.migrations import migrator as migrator_module
 from aredis_om.model.model import (
@@ -418,7 +419,7 @@ async def test_migrator_dry_run_does_not_apply_migrations(key_prefix, redis, cap
     # Index must not actually exist after a dry run.
     index_name = DryRunProduct.Meta.index_name
     try:
-        await redis.ft(index_name).info()
+        await ft_info(redis, index_name)
         pytest.fail("Index should not exist after dry run")
     except migrator_module.redis.ResponseError:
         pass

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from ... import redis
 from ...checks import check_cluster_bus_protection
+from ..resp3_shim import ft_info
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ async def _create_index_cluster(
     exists" errors from nodes that received the index via replication.
     """
     try:
-        await conn.ft(index_name).info()
+        await ft_info(conn, index_name)
     except redis.ResponseError:
         command = f"ft.create {index_name} {schema}".split()
         try:
@@ -90,6 +91,19 @@ async def _create_index_cluster(
         await conn.set(schema_hash_key(index_name), current_hash)
     else:
         log.info("Index already exists, skipping. Index hash: %s", index_name)
+
+
+def _index_ready(info: Dict[str, Any]) -> bool:
+    percent = info.get("percent_indexed")
+    if percent is not None:
+        try:
+            return float(percent) >= 1.0
+        except (ValueError, TypeError):
+            return False
+    backfill = info.get("backfill_in_progress")
+    if backfill is None:
+        return True
+    return str(backfill).strip().lower() in ("0", "false", "")
 
 
 async def _wait_for_index(conn, index_name: str, timeout: float = 7.0) -> None:
@@ -120,7 +134,7 @@ async def _wait_for_index(conn, index_name: str, timeout: float = 7.0) -> None:
 
     while asyncio.get_event_loop().time() < deadline:
         try:
-            info = await conn.ft(index_name).info()
+            info = await ft_info(conn, index_name)
         except redis.ResponseError as exc:
             # Index not visible yet (race with a concurrent creator). Keep
             # polling until it appears or we time out.
@@ -129,16 +143,8 @@ async def _wait_for_index(conn, index_name: str, timeout: float = 7.0) -> None:
             continue
 
         last_error = None
-        raw_percent = info.get("percent_indexed")
-
-        if raw_percent is not None:
-            try:
-                # Converts "1", "1.0", 1, etc., cleanly to a float
-                if float(raw_percent) >= 1.0:
-                    return
-            except (ValueError, TypeError):
-                # Handle edge cases where percent_indexed isn't a valid number
-                pass
+        if _index_ready(info):
+            return
 
         await asyncio.sleep(0.05)
 
@@ -207,7 +213,7 @@ async def create_index(
             f"You attempted to create an index in database {db_number}"
         )
     try:
-        await conn.ft(index_name).info()
+        await ft_info(conn, index_name)
     except redis.ResponseError:
         try:
             await conn.execute_command("FT.CREATE", index_name, *schema.split())
@@ -242,7 +248,7 @@ async def _resolve_alias_or_index(conn, name: str) -> tuple[bool, Optional[str]]
     We use that distinction to tell them apart.
     """
     try:
-        info = await conn.ft(name).info()
+        info = await ft_info(conn, name)
     except redis.ResponseError:
         return (False, None)
     underlying = info.get("index_name")
@@ -311,7 +317,7 @@ async def _list_indexes(conn) -> List[str]:
 async def _create_physical_index_cluster(conn, index_name, schema):
     """Create a physical index on a cluster, tolerating races."""
     try:
-        await conn.ft(index_name).info()
+        await ft_info(conn, index_name)
         return
     except redis.ResponseError:
         pass
@@ -340,7 +346,7 @@ async def create_physical_index(conn, index_name, schema):
                 f"You attempted to create an index in database {db_number}"
             )
         try:
-            await conn.ft(index_name).info()
+            await ft_info(conn, index_name)
         except redis.ResponseError:
             try:
                 await conn.execute_command("FT.CREATE", index_name, *schema.split())
@@ -662,7 +668,7 @@ class Migrator:
         hash_key = schema_hash_key(cls.Meta.index_name)
 
         try:
-            await conn.ft(cls.Meta.index_name).info()
+            await ft_info(conn, cls.Meta.index_name)
         except redis.ResponseError:
             self.migrations.append(
                 IndexMigration(

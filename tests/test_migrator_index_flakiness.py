@@ -24,6 +24,7 @@ import pytest_asyncio
 
 from aredis_om import EmbeddedJsonModel, Field, JsonModel, Migrator
 from aredis_om.model.model import model_registry
+from aredis_om.model.resp3_shim import ft_info
 
 
 # These tests deliberately exercise races that only surface under
@@ -254,5 +255,5 @@ async def test_isolated_models_do_not_share_state():
 
     # Both _FlakyUser (from earlier fixture) and _Holder must exist.
     for cls in (_FlakyUser, _Holder):
-        info = await cls.db().ft(cls.Meta.index_name).info()
+        info = await ft_info(cls.db(), cls.Meta.index_name)
         assert info["index_name"] == cls.Meta.index_name
