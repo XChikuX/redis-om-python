@@ -1,9 +1,9 @@
 ---
-title: Bitmap Operations (BITOP DIFF, DIFF1, ANDOR, ONE)
-description: New BITOP set operators introduced in Redis 8.2 — DIFF, DIFF1, ANDOR, and ONE.
+title: Bitmap Operations (BITOP DIFF, DIFF1, ANDOR, ONE, BITRANGEINTARRAY)
+description: New BITOP set operators from Redis 8.2 and the BITRANGEINTARRAY offsets query from Redis 8.12.
 ---
 
-# Bitmap Operations (Redis 8.2+)
+# Bitmap Operations (Redis 8.2 / 8.12+)
 
 Redis 8.2 extended `BITOP` with four operators that previously required
 either Lua scripts or multiple round trips:
@@ -131,6 +131,38 @@ Requires at least two source keys:
 ops.one("out", "a")  # ValueError: one() requires at least two source keys
 ```
 
+## BITRANGEINTARRAY — offsets of set bits (Redis 8.12+)
+
+`BITRANGEINTARRAY key start end [BYTE|BIT] [LIMIT n] [ZEROS]` returns
+the **offsets of the set bits** in a range directly — the dense
+"which IDs are in this bitmap?" query. Before 8.12 this needed
+`BITCOUNT` + a client-side `GET`/bit-decode, or a `BITPOS` loop:
+
+```python
+ops = BitmapOps(db)
+await _seed_bits("users", [0, 3, 5])
+
+await ops.bitrange_int_array("users", 0, 0)
+# → [0, 3, 5]      (byte range [0, 0], the default unit)
+
+await ops.bitrange_int_array("users", 0, 7, unit="BIT")
+# → [0, 3, 5]      (explicit bit range)
+
+await ops.bitrange_int_array("users", 0, 0, zeros=True)
+# → [1, 2, 4, 6, 7] — the CLEAR bits instead
+```
+
+Details:
+
+- The range works like `BITCOUNT`: negative indexes count from the
+  end, the unit defaults to `BYTE` (`unit="BIT"` switches).
+- Unlike `BITPOS`, the range **never extends past the end of the
+  bitmap**, so no phantom clear bits are returned.
+- `limit=n` caps the number of offsets. In `BYTE` units the reply
+  completes the byte holding the last returned offset (up to 7 extra
+  offsets), so the next page can start at the following byte.
+- Missing keys and empty ranges return `[]`.
+
 ## Legacy passthroughs
 
 For convenience, the wrapper also exposes the legacy `BITOP` operators
@@ -157,17 +189,26 @@ await ops.not_("dest", "a")
 | `await ops.or_(dest, *sources)` | `int` | `BITOP OR dest ...` |
 | `await ops.xor(dest, *sources)` | `int` | `BITOP XOR dest ...` |
 | `await ops.not_(dest, source)` | `int` | `BITOP NOT dest source` |
+| `await ops.bitrange_int_array(key, start, end, unit=None, limit=None, zeros=False)` | `list[int]` | `BITRANGEINTARRAY key start end ...` |
 
-All methods return the size of `dest` in bytes.
+The `BITOP` methods return the size of `dest` in bytes;
+`bitrange_int_array` returns ascending bit offsets.
 
 ### `has_bitmap_ops(db)` → `bool`
 
 Returns `True` if the server supports `BITOP DIFF` (Redis 8.2+).
 
+### `has_bitrange_int_array(db)` → `bool`
+
+Returns `True` if the server supports `BITRANGEINTARRAY` (Redis 8.12+).
+
 ## Full source
 
-See [`aredis_om/model/bitmap.py`][source] for the implementation and
-[`tests/test_bitmap.py`][tests] for the full test suite (14 tests).
+See [`aredis_om/model/bitmap.py`][source] for the implementation,
+[`tests/test_bitmap.py`][tests] for the end-to-end suite (22 tests),
+and [`tests/unit/test_bitmap_unit.py`][unit-tests] for
+`BITRANGEINTARRAY` argument-construction and parsing tests.
 
-[source]: https://github.com/XChikuX/redis-om-python/blob/main/aredis_om/model/bitmap.py
-[tests]: https://github.com/XChikuX/redis-om-python/blob/main/tests/test_bitmap.py
+[source]: https://github.com/redis/redis-om-python/blob/main/aredis_om/model/bitmap.py
+[tests]: https://github.com/redis/redis-om-python/blob/main/tests/test_bitmap.py
+[unit-tests]: https://github.com/redis/redis-om-python/blob/main/tests/unit/test_bitmap_unit.py

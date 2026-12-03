@@ -1,0 +1,122 @@
+---
+title: Key Blessing (BLESS)
+description: Protecting keys from eviction with the BLESS command family (Redis 8.12+).
+---
+
+# Key Blessing — `BLESS` (Redis 8.12+)
+
+Redis 8.12 added key "blessing": a **blessed key is skipped as an
+eviction candidate** under *every* `maxmemory-policy`. This gives you
+per-key control over what survives memory pressure — critical
+configuration, lock state, or irreplaceable caches — without pinning
+the whole dataset or sharding critical keys to a separate instance.
+
+`BlessOps` wraps the four subcommands:
+
+| Command | Wrapper method |
+| --- | --- |
+| `BLESS SET key NO-EVICT` | `await bless.set(key)` |
+| `BLESS CLEAR key NO-EVICT` | `await bless.clear(key)` |
+| `BLESS GET key` | `await bless.get(key)` |
+| `BLESS SCAN cursor NO-EVICT [COUNT n]` | `await bless.scan(cursor, count=...)` |
+
+> **Server requirement**: Redis 8.12+. The wrapper raises a Redis
+> `ResponseError` on older builds (including Valkey); use
+> `has_bless(db)` to guard caller code.
+
+```python
+import asyncio
+from aredis_om import BlessOps, get_redis_connection
+
+
+async def main():
+    db = get_redis_connection()
+    bless = BlessOps(db)
+
+    await db.set("config:primary", "…")
+
+    await bless.set("config:primary")     # → True  (now protected)
+    await bless.set("config:primary")     # → False (already blessed)
+    await bless.get("config:primary")     # → ["NO-EVICT"]
+    await bless.clear("config:primary")   # → True
+
+
+asyncio.run(main())
+```
+
+The class is also available from the sync mirror
+(`from redis_om import BlessOps`) — drop `await`.
+
+## Semantics worth knowing
+
+- **`NO-EVICT`** is currently the only supported flag.
+- **`set` is idempotent** — `True` the first time, `False` on later
+  calls. **`clear`** mirrors that (`True` when something was removed).
+- **`set` requires the key to exist** — the server raises
+  `ERR no such key` (surfaced as `ResponseError`). Create the key first.
+- The flag **persists across restarts** and replicates like any other
+  write.
+- The flag is **not** carried by `DUMP`/`RESTORE`; a restored key keeps
+  its own existing protection only when `RESTORE` targets it with
+  `REPLACE`.
+- `set` can itself fail with an out-of-memory error (like any write);
+  `clear` never can — you can always lift protection to free eviction
+  candidates.
+- `set` publishes a `bless` keyspace notification.
+
+## Scanning blessed keys
+
+`scan` iterates the keys carrying a given flag, cursor-style like
+`SCAN`:
+
+```python
+found = []
+cursor = 0
+while True:
+    cursor, keys = await bless.scan(cursor, count=100)
+    found.extend(keys)
+    if cursor == 0:
+        break
+```
+
+`COUNT` is a server-side hint, exactly like `SCAN COUNT`.
+
+## When to use
+
+- **Eviction triage under `allkeys-lru`/`allkeys-lfu`**: protect the
+  small set of keys your correctness depends on (config, locks,
+  idempotency markers) while everything else stays evictable.
+- **Hybrid workloads**: hot cache data and irreplaceable state in the
+  same keyspace without `noeviction` for everything.
+- **Ops tooling**: `scan` answers "which keys are currently protected?"
+  before a maintenance window.
+
+`volatile-lru`/`volatile-lfu` users usually don't need this — keys with
+a TTL already participate in eviction — but blessed keys are protected
+even under `allkeys-*` policies where nothing else is safe.
+
+## API reference
+
+### `BlessOps(db)`
+
+| Method | Returns | Command |
+| --- | --- | --- |
+| `await bless.set(key, flag="NO-EVICT")` | `bool` | `BLESS SET` |
+| `await bless.clear(key, flag="NO-EVICT")` | `bool` | `BLESS CLEAR` |
+| `await bless.get(key)` | `list[str]` | `BLESS GET` |
+| `await bless.scan(cursor=0, flag="NO-EVICT", count=None)` | `(int, list[str])` | `BLESS SCAN` |
+
+### `has_bless(db)` → `bool`
+
+Returns `True` when the server supports `BLESS` (Redis 8.12+).
+
+## Full source
+
+See [`aredis_om/model/bless.py`][source] for the implementation,
+[`tests/test_bless.py`][tests] for end-to-end coverage, and
+[`tests/unit/test_bless_unit.py`][unit-tests] for argument-construction
+tests.
+
+[source]: https://github.com/redis/redis-om-python/blob/main/aredis_om/model/bless.py
+[tests]: https://github.com/redis/redis-om-python/blob/main/tests/test_bless.py
+[unit-tests]: https://github.com/redis/redis-om-python/blob/main/tests/unit/test_bless_unit.py

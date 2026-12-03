@@ -265,6 +265,76 @@ Status: **not wrapped.** pyredis-om never overrides the server's
 argument only. A follow-up could expose the policy as a `Meta` option
 or a kwarg on `Migrator`.
 
+## Redis 8.12 features
+
+[Redis Open Source 8.12](https://github.com/redis/redis/blob/8.12/00-RELEASENOTES)
+(November 2026, GA) additions. The four items that map to a natural OM
+surface are **shipped**; the rest are server-side improvements or
+redisvl territory.
+
+### Set member expiration — SHIPPED
+
+- **New commands:** `SEXPIRE`, `SPEXPIRE`, `SEXPIREAT`, `SPEXPIREAT`,
+  `STTL`, `SPTTL`, `SEXPIRETIME`, `SPEXPIRETIME`, `SPERSIST` (the
+  release notes call the last one `SETPERSIST`; the command the server
+  actually ships is `SPERSIST`).
+
+Status: **shipped.** `SetMemberTTL` wraps the whole family — see
+[Set Member TTL](/set_member_ttl) for the per-member result codes,
+`NX`/`XX`/`GT`/`LT` conditions, and absolute-expiry deletion.
+
+### `ZMOVE` / `BZMOVE` / `ZMOVEMEMBER` — SHIPPED
+
+- **New commands:** atomic sorted-set moves by end (`MIN`/`MAX`), by
+  score range (`BYSCORE`), or by name — with `COUNT` batching and
+  `NX`/`XX` destination conditions.
+
+Status: **shipped.** `SortedSetOps.zmove()` / `.bzmove()` /
+`.zmovemember()` — see
+[Sorted Set Aggregations & Moves](/sorted_set_aggregations).
+
+### `BITRANGEINTARRAY` — SHIPPED
+
+- **New command:** `BITRANGEINTARRAY` — offsets of set (or clear) bits
+  in a range, the dense "which IDs are in this bitmap" query.
+
+Status: **shipped.** `BitmapOps.bitrange_int_array()` with `BYTE`/
+`BIT` units, `LIMIT` pagination, and `ZEROS` — see
+[Bitmap Operations](/bitmap_ops). Works on both plain string bitmaps
+and the new roaring encoding.
+
+### `BLESS` — SHIPPED
+
+- **New commands:** `BLESS SET`/`CLEAR`/`GET`/`SCAN` — protect keys
+  from eviction under every `maxmemory-policy`.
+
+Status: **shipped.** `BlessOps` — see [Key Blessing](/bless).
+
+### Compressed bitmaps (redis-roaring) — server-side
+
+- **New config:** `bitmap-default-roaring` (disabled by default).
+
+Status: **automatic once enabled server-side.** `BITOP` and the new
+`BITRANGEINTARRAY` wrapper work on both encodings; nothing for OM to
+wrap. The B+ tree sorted-set encoding (also new in 8.12) is likewise
+transparent.
+
+### Remaining 8.12 items — not wrapped
+
+- **Count-min-sketch extensions** (`CMS.INITBYDIM`/`CMS.INITBYPROB`
+  `CELL_SIZE`, negative `CMS.INCRBY`, `CMS.INFO` cell size) — no CMS
+  wrapper exists in pyredis-om.
+- **Auto-create JSON deep path** (`json-auto-create-deep-paths`, load-
+  time config, disabled by default) — server config; users enable it
+  per deployment.
+- **SQ8 HNSW compression** — vector index configuration, delegated to
+  the [RedisVL escape hatch](/redisvl).
+- **`FT.HYBRID` `EXPLAINSCORE`, `RETURN_STRICT` local execution,
+  `FT.ALTER` no-reindex on schema additions, score/payload-only hash
+  update reindex avoidance** — all server-side or redisvl territory.
+- **`SLOWLOG GET` CPU-time field, `INFO STREAMS` histograms, `tls-groups`,
+  `json-legacy-rdb-depth-limit`** — server config/metrics.
+
 ## How to track progress
 
 - [PR #791](https://github.com/redis/redis-om-python/pull/791) — the

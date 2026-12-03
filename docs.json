@@ -186,9 +186,19 @@
                     "icon": "shapes"
                 },
                 {
-                    "title": "Sorted Set Aggregations",
+                    "title": "Sorted Set Aggregations & Moves",
                     "href": "/sorted_set_aggregations",
                     "icon": "chart-column"
+                },
+                {
+                    "title": "Set Member TTL (8.12+)",
+                    "href": "/set_member_ttl",
+                    "icon": "hourglass-half"
+                },
+                {
+                    "title": "Key Blessing (8.12+)",
+                    "href": "/bless",
+                    "icon": "shield-halved"
                 }
             ]
         },

@@ -27,7 +27,8 @@ from .lifecycle import (
 )
 from .model.array import RedisArray
 from .model.atomic_string import AtomicString, msetex
-from .model.bitmap import BitmapOps, has_bitmap_ops
+from .model.bitmap import BitmapOps, has_bitrange_int_array, has_bitmap_ops
+from .model.bless import BlessOps, has_bless
 from .model.cluster_admin import (
     ClusterAdmin,
     has_migration,
@@ -58,7 +59,8 @@ from .model.model import (
     RedisModelError,
     VectorFieldOptions,
 )
-from .model.sorted_set import SortedSetOps, has_aggregate_count
+from .model.set_ttl import SetMemberTTL, has_set_member_ttl
+from .model.sorted_set import SortedSetOps, has_aggregate_count, has_zmove
 from .model.stream import RedisStream, StreamEntry
 from .model.types import Coordinates, GeoFilter
 from .model.vector_set import VectorSet, has_vector_sets

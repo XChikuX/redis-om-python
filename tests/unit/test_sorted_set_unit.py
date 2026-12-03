@@ -2,8 +2,10 @@
 """Unit tests for SortedSetOps — parsers, validation, and command construction.
 
 Covers the pure-Python ``_parse_zresult`` parser across RESP2 / RESP3 reply
-shapes, the ``_aggregate_count`` input-validation guard, and the public
-``SortedSetOps`` methods through fake ``db`` clients.
+shapes, the ``_aggregate_count`` input-validation guard, the Redis 8.12 move
+family (``_parse_move_result`` / ``_selection_args`` / ``_count_args`` and the
+public ``zmove``/``bzmove``/``zmovemember`` methods), all through fake ``db``
+clients.
 
 End-to-end coverage lives in ``tests/test_sorted_set.py``.
 """
@@ -12,10 +14,14 @@ import pytest
 
 from aredis_om.model.sorted_set import (
     SortedSetOps,
+    _count_args,
     _num,
+    _parse_move_result,
     _parse_zresult,
+    _selection_args,
     _str,
     has_aggregate_count,
+    has_zmove,
 )
 
 
@@ -272,3 +278,232 @@ class TestHasAggregateCount:
         # If the server doesn't know about COUNT, this raises ResponseError.
         db = _FakeDb(side_effect=RuntimeError("ERR syntax error"))
         assert await has_aggregate_count(db) is False
+
+
+# ── ZMOVE family (Redis 8.12+) ─────────────────────────────────────────────
+
+
+class TestParseMoveResult:
+    def test_none(self):
+        # The server replies nil when nothing was moved.
+        assert _parse_move_result(None) == []
+
+    def test_empty(self):
+        assert _parse_move_result([]) == []
+
+    def test_resp2_nested_strings(self):
+        raw = [["a", "1.5"], ["b", "2"]]
+        assert _parse_move_result(raw) == [("a", 1.5), ("b", 2.0)]
+
+    def test_resp3_nested_doubles(self):
+        raw = [["a", 1.5], ["b", 2.0]]
+        assert _parse_move_result(raw) == [("a", 1.5), ("b", 2.0)]
+
+    def test_bytes_members(self):
+        raw = [[b"a", b"3"], [b"b", 4.0]]
+        assert _parse_move_result(raw) == [("a", 3.0), ("b", 4.0)]
+
+    def test_int_scores(self):
+        raw = [["a", 1], ["b", 2]]
+        assert _parse_move_result(raw) == [("a", 1.0), ("b", 2.0)]
+
+    def test_single_pair_stays_nested(self):
+        # "nested even for one member" per the server docs.
+        raw = [["only", "1"]]
+        assert _parse_move_result(raw) == [("only", 1.0)]
+
+
+class TestSelectionArgs:
+    def test_min(self):
+        assert _selection_args("ZMOVE", "MIN") == ["MIN"]
+
+    def test_max_case_insensitive(self):
+        assert _selection_args("ZMOVE", "max") == ["MAX"]
+
+    def test_byscore_tuple(self):
+        assert _selection_args("ZMOVE", (1, 2)) == ["BYSCORE", 1, 2]
+
+    def test_byscore_string_bounds_pass_through(self):
+        assert _selection_args("ZMOVE", ("-inf", "(5")) == [
+            "BYSCORE",
+            "-inf",
+            "(5",
+        ]
+
+    def test_invalid_string(self):
+        with pytest.raises(ValueError, match="selection"):
+            _selection_args("ZMOVE", "MIDDLE")
+
+    def test_invalid_tuple_length(self):
+        with pytest.raises(ValueError, match="selection"):
+            _selection_args("ZMOVE", (1, 2, 3))
+
+    def test_bzmove_rejects_score_range(self):
+        # BZMOVE has no BYSCORE — fail fast client-side.
+        with pytest.raises(ValueError, match="BZMOVE"):
+            _selection_args("BZMOVE", (1, 2))
+
+
+class TestCountArgs:
+    def test_none(self):
+        assert _count_args("ZMOVE", None) == []
+
+    def test_positive(self):
+        assert _count_args("ZMOVE", 3) == ["COUNT", 3]
+
+    def test_zero_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            _count_args("ZMOVE", 0)
+
+    def test_negative_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            _count_args("ZMOVE", -1)
+
+
+class TestZmove:
+    @py_test_mark_asyncio
+    async def test_min(self):
+        db = _FakeDb(return_value=[["a", "1"]])
+        ops = SortedSetOps(db)
+        out = await ops.zmove("src", "dst", "MIN")
+        assert out == [("a", 1.0)]
+        assert db.calls == [("ZMOVE", "src", "dst", "MIN")]
+
+    @py_test_mark_asyncio
+    async def test_max_with_count(self):
+        db = _FakeDb(return_value=None)
+        ops = SortedSetOps(db)
+        out = await ops.zmove("src", "dst", "MAX", count=5)
+        assert out == []
+        assert db.calls == [("ZMOVE", "src", "dst", "MAX", "COUNT", 5)]
+
+    @py_test_mark_asyncio
+    async def test_byscore(self):
+        db = _FakeDb(return_value=[["a", 1.0], ["b", 2.0]])
+        ops = SortedSetOps(db)
+        out = await ops.zmove("src", "dst", ("-inf", "+inf"))
+        assert out == [("a", 1.0), ("b", 2.0)]
+        assert db.calls == [("ZMOVE", "src", "dst", "BYSCORE", "-inf", "+inf")]
+
+    @py_test_mark_asyncio
+    async def test_invalid_selection(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="selection"):
+            await ops.zmove("src", "dst", "LEFT")
+
+    @py_test_mark_asyncio
+    async def test_invalid_count(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="positive"):
+            await ops.zmove("src", "dst", "MIN", count=0)
+
+    @py_test_mark_asyncio
+    async def test_nil_reply(self):
+        db = _FakeDb(return_value=None)
+        ops = SortedSetOps(db)
+        assert await ops.zmove("src", "dst", "MIN") == []
+
+
+class TestBzmove:
+    @py_test_mark_asyncio
+    async def test_min(self):
+        db = _FakeDb(return_value=[["a", "1.5"]])
+        ops = SortedSetOps(db)
+        out = await ops.bzmove("src", "dst", "MIN", 0.1)
+        assert out == [("a", 1.5)]
+        assert db.calls == [("BZMOVE", "src", "dst", "MIN", 0.1)]
+
+    @py_test_mark_asyncio
+    async def test_max_with_count(self):
+        db = _FakeDb(return_value=None)
+        ops = SortedSetOps(db)
+        out = await ops.bzmove("src", "dst", "MAX", 1, count=2)
+        assert out == []
+        assert db.calls == [("BZMOVE", "src", "dst", "MAX", 1.0, "COUNT", 2)]
+
+    @py_test_mark_asyncio
+    async def test_negative_timeout_raises(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="timeout"):
+            await ops.bzmove("src", "dst", "MIN", -1)
+
+    @py_test_mark_asyncio
+    async def test_score_range_rejected(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="BZMOVE"):
+            await ops.bzmove("src", "dst", (1, 2), 1.0)
+
+
+class TestZmovemember:
+    @py_test_mark_asyncio
+    async def test_named_members(self):
+        db = _FakeDb(return_value=[["a", "1"], ["c", "3"]])
+        ops = SortedSetOps(db)
+        out = await ops.zmovemember("src", "dst", "a", "c")
+        assert out == [("a", 1.0), ("c", 3.0)]
+        assert db.calls == [("ZMOVEMEMBER", "src", "dst", "MEMBERS", 2, "a", "c")]
+
+    @py_test_mark_asyncio
+    async def test_condition(self):
+        db = _FakeDb(return_value=[["b", "2"]])
+        ops = SortedSetOps(db)
+        out = await ops.zmovemember("src", "dst", "a", "b", condition="NX")
+        assert out == [("b", 2.0)]
+        assert db.calls == [
+            (
+                "ZMOVEMEMBER",
+                "src",
+                "dst",
+                "NX",
+                "MEMBERS",
+                2,
+                "a",
+                "b",
+            )
+        ]
+
+    @py_test_mark_asyncio
+    async def test_condition_case_insensitive(self):
+        db = _FakeDb(return_value=[])
+        ops = SortedSetOps(db)
+        await ops.zmovemember("src", "dst", "a", condition="xx")
+        assert db.calls == [("ZMOVEMEMBER", "src", "dst", "XX", "MEMBERS", 1, "a")]
+
+    @py_test_mark_asyncio
+    async def test_no_members_raises(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="at least one member"):
+            await ops.zmovemember("src", "dst")
+
+    @py_test_mark_asyncio
+    async def test_bad_condition_raises(self):
+        ops = SortedSetOps(_FakeDb())
+        with pytest.raises(ValueError, match="condition"):
+            await ops.zmovemember("src", "dst", "a", condition="GT")
+
+    @py_test_mark_asyncio
+    async def test_nil_reply(self):
+        db = _FakeDb(return_value=None)
+        ops = SortedSetOps(db)
+        assert await ops.zmovemember("src", "dst", "a") == []
+
+
+# ── has_zmove probe ───────────────────────────────────────────────────────
+
+
+class TestHasZmove:
+    @py_test_mark_asyncio
+    async def test_true_on_known_command(self):
+        db = _FakeDb(return_value={"zmove": {"name": "zmove"}})
+        assert await has_zmove(db) is True
+        assert db.calls == [("COMMAND", "INFO", "zmove")]
+
+    @py_test_mark_asyncio
+    async def test_false_on_parser_error(self):
+        db = _FakeDb(side_effect=TypeError("'NoneType' object is not subscriptable"))
+        assert await has_zmove(db) is False
+
+    @py_test_mark_asyncio
+    async def test_false_on_empty_reply(self):
+        db = _FakeDb(return_value={})
+        assert await has_zmove(db) is False

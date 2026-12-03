@@ -1,0 +1,157 @@
+---
+title: Set Member TTL
+description: Per-member expiration for Redis Sets via the SEXPIRE command family (Redis 8.12+).
+---
+
+# Set Member TTL (Redis 8.12+)
+
+Redis 8.12 added expiration for **individual set members**. Before 8.12,
+every member of a set shared the key-level TTL (`EXPIRE`); now each
+member can carry its own countdown. The `SetMemberTTL` wrapper mirrors
+the [hash field TTL](/hash_field_ttl) helpers and covers the whole
+`S*` command family:
+
+| Command | Wrapper method |
+| --- | --- |
+| `SEXPIRE key seconds [NX\|XX\|GT\|LT] MEMBERS n member ...` | `await ttl.expire(key, seconds, *members, condition=...)` |
+| `SPEXPIRE key ms [...] MEMBERS n ...` | `await ttl.pexpire(key, ms, *members, condition=...)` |
+| `SEXPIREAT key unix-seconds [...] MEMBERS n ...` | `await ttl.expireat(key, unix_time, *members, condition=...)` |
+| `SPEXPIREAT key unix-ms [...] MEMBERS n ...` | `await ttl.pexpireat(key, unix_ms, *members, condition=...)` |
+| `STTL key MEMBERS n ...` | `await ttl.ttl(key, *members)` |
+| `SPTTL key MEMBERS n ...` | `await ttl.pttl(key, *members)` |
+| `SEXPIRETIME key MEMBERS n ...` | `await ttl.expiretime(key, *members)` |
+| `SPEXPIRETIME key MEMBERS n ...` | `await ttl.pexpiretime(key, *members)` |
+| `SPERSIST key MEMBERS n ...` | `await ttl.persist(key, *members)` |
+
+> **Server requirement**: Redis 8.12+. The wrapper raises a Redis
+> `ResponseError` on older builds (including Valkey); use
+> `has_set_member_ttl(db)` to guard caller code.
+
+```python
+import asyncio
+from aredis_om import SetMemberTTL, get_redis_connection
+
+
+async def main():
+    db = get_redis_connection()
+    ttl = SetMemberTTL(db)
+
+    await db.sadd("seats:room:1", "alice", "bob", "carol")
+
+    # Hold alice's and bob's seats for 5 minutes each.
+    await ttl.expire("seats:room:1", 300, "alice", "bob")
+    # → [1, 1]
+
+    # Remaining time, one result per member (carol has no TTL).
+    await ttl.ttl("seats:room:1", "alice", "bob", "carol")
+    # → [~300, ~300, -1]
+
+
+asyncio.run(main())
+```
+
+The class is also available from the sync mirror
+(`from redis_om import SetMemberTTL`) — drop `await`.
+
+## When to use
+
+Any "membership with a deadline" pattern where a plain key TTL would
+evict the *whole* collection:
+
+- **Seat/token holds** — each reserved seat expires independently;
+  free seats stay.
+- **Presence / heartbeats** — members drop out automatically when
+  their clients stop renewing.
+- **Feature flags or rate-limit allowlists** — individual grants with
+  their own windows.
+- **Dedup markers** — remember "seen recently" per item without a
+  separate key per item.
+
+It replaces the ZSET-with-scores trick (or per-member keys) previously
+needed for per-member expiry.
+
+## Result codes
+
+Every command returns one result per member, **in the order the
+members were passed**:
+
+| Code | Meaning |
+| --- | --- |
+| `1` | Expiration set / updated (or removed, for `persist`). |
+| `0` | An `NX`/`XX`/`GT`/`LT` condition was not met. |
+| `2` | Member **deleted** — the expiry is in the past (`expireat`/`pexpireat` only). |
+| `-1` | Member exists but has no TTL (read commands and `persist`). |
+| `-2` | Member does not exist (or the key does not exist). |
+
+## Conditions
+
+`expire`/`pexpire`/`expireat`/`pexpireat` accept an optional
+`condition` keyword:
+
+- `"NX"` — set the TTL only when the member has none (a re-join within
+  the window keeps the original countdown).
+- `"XX"` — set the TTL only when one already exists.
+- `"GT"` / `"LT"` — only extend / shorten an existing TTL.
+
+```python
+await ttl.expire(key, 300, "alice", condition="NX")  # → [1]
+await ttl.expire(key, 60, "alice", condition="NX")   # → [0] (unchanged)
+await ttl.expire(key, 600, "alice", condition="GT")  # → [1] (extended)
+```
+
+## Absolute expiry
+
+`expireat`/`pexpireat` set an absolute Unix timestamp. A timestamp in
+the **past deletes the member immediately** (result `2`):
+
+```python
+import time
+
+now = int(time.time())
+await ttl.expireat(key, now + 60, "a")   # → [1]
+await ttl.ttl(key, "a")                  # → [60]
+await ttl.expiretime(key, "a")           # → [now + 60]
+
+await ttl.pexpireat(key, (now - 10) * 1000, "a")  # → [2] — member removed
+```
+
+## Reading and removing
+
+```python
+await ttl.ttl(key, "a", "b")          # seconds; -1 = no TTL, -2 = missing
+await ttl.pttl(key, "a")              # milliseconds
+await ttl.expiretime(key, "a")        # absolute Unix seconds
+await ttl.pexpiretime(key, "a")       # absolute Unix ms
+await ttl.persist(key, "a", "b")      # → [1, -1] — a's TTL removed, b had none
+```
+
+## API reference
+
+### `SetMemberTTL(db)`
+
+| Method | Returns | Command |
+| --- | --- | --- |
+| `await ttl.expire(key, seconds, *members, condition=None)` | `list[int]` | `SEXPIRE` |
+| `await ttl.pexpire(key, ms, *members, condition=None)` | `list[int]` | `SPEXPIRE` |
+| `await ttl.expireat(key, unix, *members, condition=None)` | `list[int]` | `SEXPIREAT` |
+| `await ttl.pexpireat(key, unix_ms, *members, condition=None)` | `list[int]` | `SPEXPIREAT` |
+| `await ttl.ttl(key, *members)` | `list[int]` | `STTL` |
+| `await ttl.pttl(key, *members)` | `list[int]` | `SPTTL` |
+| `await ttl.expiretime(key, *members)` | `list[int]` | `SEXPIRETIME` |
+| `await ttl.pexpiretime(key, *members)` | `list[int]` | `SPEXPIRETIME` |
+| `await ttl.persist(key, *members)` | `list[int]` | `SPERSIST` |
+
+### `has_set_member_ttl(db)` → `bool`
+
+Returns `True` when the server supports set-member TTLs (Redis 8.12+).
+
+## Full source
+
+See [`aredis_om/model/set_ttl.py`][source] for the implementation,
+[`tests/test_set_ttl.py`][tests] for end-to-end coverage, and
+[`tests/unit/test_set_ttl_unit.py`][unit-tests] for parser and
+argument-construction tests.
+
+[source]: https://github.com/redis/redis-om-python/blob/main/aredis_om/model/set_ttl.py
+[tests]: https://github.com/redis/redis-om-python/blob/main/tests/test_set_ttl.py
+[unit-tests]: https://github.com/redis/redis-om-python/blob/main/tests/unit/test_set_ttl_unit.py

@@ -7,7 +7,11 @@ Skips gracefully on Redis < 8.2.
 import pytest
 
 from aredis_om import get_redis_connection
-from aredis_om.model.bitmap import BitmapOps, has_bitmap_ops
+from aredis_om.model.bitmap import (
+    BitmapOps,
+    has_bitrange_int_array,
+    has_bitmap_ops,
+)
 
 from .conftest import py_test_mark_asyncio
 
@@ -223,3 +227,90 @@ class TestEndToEnd:
         assert n == 1
         # Trial candidates: 1, 3, 4.
         assert await _read(db, target) == [0, 1, 0, 1, 1, 0, 0, 0]
+
+
+# ── BITRANGEINTARRAY (Redis 8.12+) ─────────────────────────────────────────
+
+
+class TestBitrangeIntArray:
+    @py_test_mark_asyncio
+    async def test_capability(self, db):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+
+    @py_test_mark_asyncio
+    async def test_set_bit_offsets(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:bits"
+        await db.delete(key)
+        await _seed(db, key, [0, 3, 5])
+        # Whole first byte, BYTE units (the default).
+        assert await ops.bitrange_int_array(key, 0, 0) == [0, 3, 5]
+
+    @py_test_mark_asyncio
+    async def test_bit_units(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:bits2"
+        await db.delete(key)
+        await _seed(db, key, [0, 3, 5])
+        assert await ops.bitrange_int_array(key, 0, 7, unit="BIT") == [0, 3, 5]
+        # A narrow BIT window excludes 5.
+        assert await ops.bitrange_int_array(key, 0, 4, unit="BIT") == [0, 3]
+
+    @py_test_mark_asyncio
+    async def test_negative_byte_range(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:bits3"
+        await db.delete(key)
+        await _seed(db, key, [0, 3, 5])  # 1-byte bitmap
+        # Last byte = first byte here.
+        assert await ops.bitrange_int_array(key, -1, -1) == [0, 3, 5]
+
+    @py_test_mark_asyncio
+    async def test_zeros(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:zeros"
+        await db.delete(key)
+        await _seed(db, key, [0, 3, 5])
+        # Clear bits within the first byte: 1, 2, 4, 6, 7.
+        assert await ops.bitrange_int_array(key, 0, 0, zeros=True) == [
+            1,
+            2,
+            4,
+            6,
+            7,
+        ]
+
+    @py_test_mark_asyncio
+    async def test_limit(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:limit"
+        await db.delete(key)
+        await _seed(db, key, [0, 3, 5])
+        # In BYTE units the reply completes the byte holding the last
+        # returned offset — so LIMIT 1 still returns all bits of byte 0.
+        out = await ops.bitrange_int_array(key, 0, 0, limit=1)
+        assert out == [0, 3, 5]
+
+    @py_test_mark_asyncio
+    async def test_missing_key(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:nothere"
+        await db.delete(key)
+        assert await ops.bitrange_int_array(key, 0, -1) == []
+
+    @py_test_mark_asyncio
+    async def test_multi_byte_range(self, ops, db, key_prefix):
+        if not await has_bitrange_int_array(db):
+            pytest.skip("BITRANGEINTARRAY requires Redis 8.12+")
+        key = f"{key_prefix}:wide"
+        await db.delete(key)
+        await _seed(db, key, [0, 9, 17])  # spans three bytes
+        assert await ops.bitrange_int_array(key, 0, 2) == [0, 9, 17]
+        assert await ops.bitrange_int_array(key, 0, 1) == [0, 9]

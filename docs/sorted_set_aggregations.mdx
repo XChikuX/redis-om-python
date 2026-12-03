@@ -1,9 +1,9 @@
 ---
-title: Sorted Set Aggregations (AGGREGATE COUNT)
-description: ZUNION/ZINTER with AGGREGATE COUNT for co-occurrence counts (Redis 8.8+).
+title: Sorted Set Aggregations & Moves
+description: ZUNION/ZINTER AGGREGATE COUNT (Redis 8.8+) and the atomic ZMOVE family (Redis 8.12+).
 ---
 
-# Sorted Set `AGGREGATE COUNT` (Redis 8.8+)
+# Sorted Set `AGGREGATE COUNT` & `ZMOVE` (Redis 8.8 / 8.12+)
 
 Redis 8.8 added `COUNT` as a new value for the `AGGREGATE` argument on
 sorted-set union and intersection commands. Previously only `SUM`,
@@ -122,6 +122,71 @@ n = await ops.zinterstore_count("common", "tags:redis", "tags:cache", "tags:perf
 # dest: { d2: 3 }  (only d2 is in all three)
 ```
 
+## Atomic moves (Redis 8.12+)
+
+Redis 8.12 added the `ZMOVE` family: move members between sorted sets
+**atomically in one round trip**, preserving scores. The source key is
+deleted when its last member moves; a member already present in the
+destination has its score replaced. Selection, destination insertion,
+and source removal happen in a single command — other clients cannot
+change a selected member's score between the range check and its
+removal, which is what makes `BYSCORE` moves safe for work-queue
+claiming.
+
+> On Redis Cluster, both keys must hash to the same slot — use a
+> shared hash tag, e.g. `queue:{user:42}` and `batch:{user:42}:next`.
+
+### `zmove(source, destination, selection, count=None)`
+
+`ZMOVE source destination <MIN | MAX | BYSCORE lo hi> [COUNT n]`.
+
+`selection` is `"MIN"` (lowest-scoring first), `"MAX"` (highest first,
+descending), or a `(min_score, max_score)` tuple for `BYSCORE`. Score
+bounds are inclusive by default; prefix a bound with `(` to exclude
+it, and use `"-inf"`/`"+inf"` for unbounded ends. Without `COUNT`,
+`MIN`/`MAX` move **one** member and `BYSCORE` moves **all** matching
+members.
+
+```python
+await db.zadd("jobs", {"j1": 1699999998, "j2": 1699999999, "j3": 1700000000})
+
+# Claim everything older than the cutoff, capped at 500 jobs.
+moved = await ops.zmove("jobs", "batch:001", ("-inf", "(1700000000"), count=500)
+# → [('j1', 1699999998.0), ('j2', 1699999999.0)]
+
+moved = await ops.zmove("jobs", "batch:002", ("-inf", "(1700000000"), count=500)
+# → []  — nothing left to claim
+```
+
+Returns `[(member, score), ...]` in the order moved, or `[]` when
+nothing was moved (source missing, no scores matched, or source and
+destination are the same key).
+
+### `bzmove(source, destination, selection, timeout, count=None)`
+
+`BZMOVE source destination <MIN | MAX> timeout [COUNT n]` — the
+blocking variant, ideal for consumers that wait for work: it blocks up
+to `timeout` seconds when the source is empty (`0` blocks forever) and
+returns `[]` on timeout. `BYSCORE` is not supported by the server here;
+the wrapper raises `ValueError` for a score range — use non-blocking
+`zmove()` for that.
+
+```python
+moved = await ops.bzmove("jobs", "batch:next", "MIN", 5.0)
+```
+
+### `zmovemember(source, destination, *members, condition=None)`
+
+`ZMOVEMEMBER source destination [NX|XX] MEMBERS n member ...` — move
+**named** members, in the order given. Missing members are skipped;
+duplicates are moved once. `condition="NX"` moves only members absent
+from the destination; `condition="XX"` only members already present
+there.
+
+```python
+moved = await ops.zmovemember("inbox", "archive", "msg:1", "msg:2")
+```
+
 ## API reference
 
 ### `SortedSetOps(db)`
@@ -134,17 +199,26 @@ n = await ops.zinterstore_count("common", "tags:redis", "tags:cache", "tags:perf
 | `await ops.zinter_count_with_scores(*sources)` | `list[(str, int)]` | `ZINTER ... AGGREGATE COUNT WITHSCORES` |
 | `await ops.zunionstore_count(dest, *sources)` | `int` | `ZUNIONSTORE dest ... AGGREGATE COUNT` |
 | `await ops.zinterstore_count(dest, *sources)` | `int` | `ZINTERSTORE dest ... AGGREGATE COUNT` |
+| `await ops.zmove(source, dest, selection, count=None)` | `list[(str, float)]` | `ZMOVE ... MIN\|MAX\|BYSCORE` |
+| `await ops.bzmove(source, dest, selection, timeout, count=None)` | `list[(str, float)]` | `BZMOVE ... MIN\|MAX timeout` |
+| `await ops.zmovemember(source, dest, *members, condition=None)` | `list[(str, float)]` | `ZMOVEMEMBER ... [NX\|XX] MEMBERS` |
 
 ### `has_aggregate_count(db)` → `bool`
 
 Returns `True` when `ZUNION ... AGGREGATE COUNT` is supported (Redis
 8.8+).
 
+### `has_zmove(db)` → `bool`
+
+Returns `True` when the `ZMOVE` family is supported (Redis 8.12+).
+
 ## Full source
 
-See [`aredis_om/model/sorted_set.py`][source] for the implementation
-and [`tests/test_sorted_set.py`][tests] for the full test suite
-(12 tests).
+See [`aredis_om/model/sorted_set.py`][source] for the implementation,
+[`tests/test_sorted_set.py`][tests] for the end-to-end suite (31
+tests), and [`tests/unit/test_sorted_set_unit.py`][unit-tests] for the
+parser and argument-construction suite.
 
-[source]: https://github.com/XChikuX/redis-om-python/blob/main/aredis_om/model/sorted_set.py
-[tests]: https://github.com/XChikuX/redis-om-python/blob/main/tests/test_sorted_set.py
+[source]: https://github.com/redis/redis-om-python/blob/main/aredis_om/model/sorted_set.py
+[tests]: https://github.com/redis/redis-om-python/blob/main/tests/test_sorted_set.py
+[unit-tests]: https://github.com/redis/redis-om-python/blob/main/tests/unit/test_sorted_set_unit.py
