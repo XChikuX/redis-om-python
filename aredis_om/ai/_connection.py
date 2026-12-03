@@ -76,7 +76,7 @@ def _redisvl_clone_kwargs(kwargs: dict, constructor: Any) -> dict:
 # and ``legacy_responses`` connection options — see redis-py's
 # ``redis/commands/search/commands.py`` (``_register_module_callbacks``).
 # The resulting reply shapes were verified empirically against redis-py
-# 7.4.1 and 8.1.0, redisvl 0.27.2 and 0.28.0, server 8.10:
+# 7.4.1 and 8.1.0, redisvl 0.27.2 / 0.28.0 / 0.32.0, server 8.10:
 #
 #   protocol=None (redis-py >= 8 default) -> ``Result`` (has ``.docs``)  OK
 #   protocol=2                            -> ``Result``                  OK
@@ -85,6 +85,12 @@ def _redisvl_clone_kwargs(kwargs: dict, constructor: Any) -> dict:
 #
 # redisvl reads ``results.docs`` off the reply, so only the last row fails
 # (``AttributeError: 'dict' object has no attribute 'docs'``).
+#
+# redisvl 0.32.0 taught ``SearchIndex.query()/search()/paginate()`` to
+# handle the native shapes, but ``HybridQuery``/``AggregateHybridQuery``
+# remain unsupported on RESP3 — so the default-protocol clone below is
+# still required for every hybrid-search path (and keeps ``Result``
+# semantics uniform across redisvl versions).
 #
 # Note the *negotiated* wire protocol is deliberately NOT consulted:
 # redis-py >= 8 defaults negotiate RESP3 on the wire yet keep legacy reply

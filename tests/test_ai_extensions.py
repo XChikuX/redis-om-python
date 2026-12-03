@@ -170,6 +170,69 @@ async def test_semantic_cache_namespace_collision(emb_model):
         get_semantic_cache(emb_model.Meta.index_name, model_cls=emb_model)
 
 
+def _redisvl_version_tuple() -> Tuple[int, ...]:
+    from importlib.metadata import version
+
+    return tuple(
+        int(part) for part in version("redisvl").split(".")[:3] if part.isdigit()
+    )
+
+
+# redisvl 0.32.0 added ``refresh_ttl_on_hit`` to ``SemanticCache``; older
+# versions reject the kwarg, so the passthrough test is version-gated.
+@pytest.mark.skipif(
+    _redisvl_version_tuple() < (0, 32, 0),
+    reason="refresh_ttl_on_hit requires redisvl >= 0.32.0",
+)
+@py_test_mark_asyncio
+async def test_semantic_cache_refresh_ttl_on_hit_passthrough(
+    emb_model, key_prefix, monkeypatch
+):
+    """refresh_ttl_on_hit= is forwarded verbatim to SemanticCache."""
+    from redisvl.extensions.cache.llm import SemanticCache
+
+    captured: Dict[str, Any] = {}
+    real_init = SemanticCache.__init__
+
+    def spy_init(self, *args, **kwargs):
+        captured.update(kwargs)
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticCache, "__init__", spy_init)
+    name = f"{key_prefix}:semcache-rttl"
+    cache = get_semantic_cache(
+        name, model_cls=emb_model, distance_threshold=0.1, refresh_ttl_on_hit=False
+    )
+    try:
+        assert captured.get("refresh_ttl_on_hit") is False
+    finally:
+        cache.delete()
+
+
+@py_test_mark_asyncio
+async def test_semantic_cache_refresh_ttl_on_hit_unset_by_default(
+    emb_model, key_prefix, monkeypatch
+):
+    """Omitting refresh_ttl_on_hit keeps it out of the kwargs (redisvl < 0.32
+    compatible — no TypeError from an unknown kwarg)."""
+    from redisvl.extensions.cache.llm import SemanticCache
+
+    captured: Dict[str, Any] = {}
+    real_init = SemanticCache.__init__
+
+    def spy_init(self, *args, **kwargs):
+        captured.update(kwargs)
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticCache, "__init__", spy_init)
+    name = f"{key_prefix}:semcache-rttl-default"
+    cache = get_semantic_cache(name, model_cls=emb_model, distance_threshold=0.1)
+    try:
+        assert "refresh_ttl_on_hit" not in captured
+    finally:
+        cache.delete()
+
+
 # --- U4: message history ----------------------------------------------------
 
 

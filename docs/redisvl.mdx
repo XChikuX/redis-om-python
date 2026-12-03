@@ -22,6 +22,35 @@ pip install 'pyredis-om[redisvl]'        # requires redisvl >= 0.27.2
 pip install 'pyredis-om[redisvl-sql]'    # adds redisvl's SQL support (sql-redis >= 0.7.0, < 1.0.0)
 ```
 
+### RedisVL version compatibility
+
+Redis OM's redisvl integration is tested against redisvl **0.27.2,
+0.28.0 and 0.32.0**. The floor stays at `0.27.2` because redisvl 0.32.0
+dropped Python 3.10 (its own floor is Python >= 3.11): on Python 3.10,
+pip resolves `redisvl` to 0.31.0, and every feature on this page still
+works there. On Python >= 3.11 you get redisvl 0.32–0.33, which add
+RESP3 reply-shape support for standard queries, cluster-safe index
+operations, OpenTelemetry instrumentation for the semantic cache, and
+`SemanticCache(refresh_ttl_on_hit=...)` (wired through
+`get_semantic_cache(..., refresh_ttl_on_hit=...)`).
+
+Notes for specific redisvl versions:
+
+- **0.28.0** — `SearchIndex` rejects async clients with a `TypeError`;
+  `get_redisvl_index(Model, async_client=False)` derives a sync twin from
+  an async `Meta.database` for you.
+- **0.32.0** — standard queries (`VectorQuery`, `FilterQuery`, …) work
+  directly on explicit `protocol=3` clients, **but `HybridQuery` and
+  `AggregateHybridQuery` remain unsupported on RESP3** — the RESP3
+  adaptation described [below](#resp2--resp3-connections) still applies
+  (and keeps reply semantics uniform across redisvl versions).
+- **0.33.0** — `AsyncSearchIndex` accepts an `AsyncRedisCluster` directly
+  and index operations work on cluster + RESP3; a `FilterQuery` without
+  `return_fields` on a JSON index now returns the full Redis key as
+  `result["id"]` (use `return_fields=["$.id"]` if you need a document's
+  own `id` field). redisvl 0.33 also requires redis-py `>= 6.3.0,
+  != 8.0.0`.
+
 ## What you get
 
 | Helper | What it does |
@@ -163,7 +192,9 @@ returns **different Python shapes** depending on the connection options:
 | `3` | default (legacy) | plain `dict` | **breaks** |
 
 Only the last row is a problem — redisvl would raise
-`AttributeError: 'dict' object has no attribute 'docs'`. When OM hands
+`AttributeError: 'dict' object has no attribute 'docs'` (redisvl 0.32.0
+fixed this for standard queries, but `HybridQuery`/`AggregateHybridQuery`
+still cannot parse the native shapes). When OM hands
 redisvl a client built with an explicit `protocol=3` *and* legacy
 responses, it transparently clones the client onto **redis-py's default
 protocol** for redisvl's use:
@@ -329,6 +360,12 @@ cache = get_semantic_cache("answers", model_cls=Doc, distance_threshold=0.1)
 await cache.astore(prompt="What is Redis?", response="An in-memory data store.")
 hits = await cache.acheck(prompt="What exactly is Redis?")   # semantic hit
 ```
+
+Pass `refresh_ttl_on_hit=False` (redisvl >= 0.32.0) to stop cache hits
+from resetting entry TTLs — entries then expire on a fixed schedule
+regardless of popularity, and a hit issues no writes (read-only ACL
+users work). Per-lookup control is available directly on redisvl's
+`check()` / `acheck()` via `refresh_ttl=False`.
 
 When `model_cls` declares exactly one auto-embedding field, its
 vectorizer is reused automatically. Managed

@@ -113,6 +113,7 @@ def get_semantic_cache(
     ttl: Optional[int] = None,
     distance_threshold: float = 0.1,
     overwrite: bool = False,
+    refresh_ttl_on_hit: Optional[bool] = None,
     redis_client: Optional[Any] = None,
 ) -> "SemanticCache":
     """Get a RedisVL ``SemanticCache`` for LLM prompt/response caching (U3).
@@ -133,6 +134,11 @@ def get_semantic_cache(
         distance_threshold: Semantic distance below which entries match.
         overwrite: Allow replacing an existing cache index with a different
             schema.
+        refresh_ttl_on_hit: RedisVL >= 0.32.0. By default every cache hit
+            resets the entry's TTL; pass ``False`` to let entries expire on
+            a fixed schedule regardless of popularity. ``None`` (default)
+            leaves redisvl's own default in place (and stays compatible
+            with redisvl < 0.32, where the option does not exist).
         redis_client: Optional explicit sync client override (required for
             async cluster deployments, which cannot be auto-derived).
 
@@ -173,6 +179,10 @@ def get_semantic_cache(
         kwargs["vectorizer"] = vectorizer
     if ttl is not None:
         kwargs["ttl"] = ttl
+    if refresh_ttl_on_hit is not None:
+        # redisvl >= 0.32.0; not forwarded when unset so older redisvl
+        # versions (which reject the kwarg) keep working.
+        kwargs["refresh_ttl_on_hit"] = refresh_ttl_on_hit
     if client is not None:
         kwargs["redis_client"] = client
     return SemanticCache(**kwargs)
