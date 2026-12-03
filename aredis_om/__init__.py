@@ -42,7 +42,16 @@ from .model.keyspace_events import (
     build_flags,
     disable_keyspace_events,
     enable_keyspace_events,
+    parse_subkeyevent_payload,
+    parse_subkeyspace_payload,
+    parse_subkeys,
+    serialize_subkeys,
+    subkeyevent_channel,
+    subkeyspace_channel,
+    subkeyspaceevent_channel,
+    subkeyspaceitem_channel,
 )
+from .model.list_ops import ListOps, has_lmovem
 from .model.migrations.migrator import MigrationError, Migrator
 from .model.model import (
     EmbeddedJsonModel,
@@ -59,6 +68,8 @@ from .model.model import (
     RedisModelError,
     VectorFieldOptions,
 )
+from .model.search_admin import has_ft_aliaslist, list_index_aliases
+from .model.set_ops import SetOps, has_saddex
 from .model.set_ttl import SetMemberTTL, has_set_member_ttl
 from .model.sorted_set import SortedSetOps, has_aggregate_count, has_zmove
 from .model.stream import RedisStream, StreamEntry

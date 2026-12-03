@@ -139,25 +139,46 @@ configuration to be set on the server. No OM-side API needed today;
 follow-up work would expose a `Meta.hash_compact = True` opt-in plus an
 `HIMPORT` helper for bulk loads.
 
-### Multi-element list moves — pending
+Note on wrapping `HIMPORT` directly: `HIMPORT PREPARE` defines the
+fieldset in a **connection-local session**, so a wrapper would need to
+pin all calls to one pooled connection — awkward for both the async
+connection pool and cluster mode (PREPARE is `REQUEST_POLICY:ALL_SHARDS`).
+Deferred until there is concrete demand for an `HIMPORT`-based bulk
+loader.
+
+### Multi-element list moves — SHIPPED
 
 - **New commands:** `LMOVEM`, `BLMOVEM` — move multiple elements between
   lists in one round-trip.
 
-Status: **not wrapped.** pyredis-om has no native list-wrapper class
-(`List[T]` is a Pydantic field type, not a first-class data structure).
-The new commands are useful as a low-level primitive for anyone building
-a queue-like primitive on top of OM; not in scope until an OM list
-wrapper is introduced.
+Status: **shipped.** `ListOps.lmovem()` / `.blmovem()` (async source in
+`aredis_om/model/list_ops.py`) wrap the full grammar: `COUNT` / `EXACTLY`
+selectors, `OBO` / `BULK` ordering, blocking timeout. The selector
+requires an ordering per the command grammar — enforced client-side.
+Capability probe: `has_lmovem(db)`. Docs:
+[Set & List Operations](/set_list_ops).
 
-### Set cardinality commands — pending
+### Set cardinality commands — SHIPPED
 
 - **New commands:** `SUNIONCARD`, `SDIFFCARD` — get the cardinality of
   the union / difference of multiple sets without materialising the
   result set.
 
-Status: **not wrapped.** OM has no native `Set[T]` field type or
-set-wrapper class. Trivial `execute_command` access for now.
+Status: **shipped.** `SetOps.sunion_card(*keys, approx=, limit=)` and
+`SetOps.sdiff_card(*keys, limit=)` (async source in
+`aredis_om/model/set_ops.py`). Docs:
+[Set & List Operations](/set_list_ops).
+
+### `SADDEX` — SHIPPED
+
+Redis 8.12 adds `SADDEX` — `SADD` with per-add expiration (`EX`/`PX`/
+`EXAT`/`PXAT`/`KEEPTTL`) and existence conditions (`MNX`/`MXX`).
+Complements the shipped `SetMemberTTL` family: `SADDEX` sets TTLs at
+add time, `SetMemberTTL` manages them afterwards.
+
+Status: **shipped.** `SetOps.saddex(key, *members, condition=, ex=, px=,
+exat=, pxat=, keepttl=)`; capability probe `has_saddex(db)`. Docs:
+[Set & List Operations](/set_list_ops).
 
 ### `BACKUP` — pending
 
@@ -180,16 +201,24 @@ connection with a trial `XREAD ... MAXCOUNT` (COMMAND INFO cannot detect
 arguments); on pre-8.10 servers the caps are dropped with a one-time
 `UserWarning`.
 
-### `FT.ALIASLIST` — pending
+### `FT.ALIASLIST` — SHIPPED
 
 - **New command:** `FT.ALIASLIST <index>` — list all aliases that point
   at the given index.
 
-Status: **not wrapped.** OM's migrator exposes `FT._LIST` (all index
-names) and `await conn.ft(name).info()["index_name"]` (one alias's
-target), but no helper for the reverse direction ("what aliases point
-at this physical index?"). Useful for the migrator's own health checks
-and for user code that needs to inspect alias fan-out.
+Status: **shipped.** `list_index_aliases(db, index_name)` in
+`aredis_om/model/search_admin.py` (+ sync mirror), with probe
+`has_ft_aliaslist(db)`. Complements the migrator's `FT._LIST` /
+`FT.ALIASUPDATE` tooling for alias fan-out inspection.
+
+### Internal-only 8.12 bitmap commands — excluded
+
+Redis 8.12 adds `BITCONVERT` and `BITROAROP`, both flagged
+`SYSCMD` + `INTERNAL` in the command table: they exist so replication
+and AOF replay can persist the native (roaring) bitmap encoding, not
+for client use. `BITOP` (wrapped in `BitmapOps`) remains the correct
+client-side bitwise operation. These commands are intentionally **not
+wrapped**.
 
 ### Stemmer support for Malay and Tagalog — auto
 

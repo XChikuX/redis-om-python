@@ -140,8 +140,11 @@ docker-compose(.cluster).yml # Single-node (6380/6381) and 6-node Cluster
 * *Performance Tracking:* `hotkeys_snapshot` (HOTKEYS START/GET/STOP/RESET — Redis 8.6+).
 * *Bitmaps:* `BitmapOps` (BITOP DIFF/DIFF1/ANDOR/ONE — Redis 8.2+).
 * *Sorted Sets:* `SortedSetOps` (ZUNION/ZINTER AGGREGATE COUNT — Redis 8.8+).
+* *Sets:* `SetOps` (SUNIONCARD/SDIFFCARD cardinality without materialisation — Redis 8.10+; SADDEX per-add expiry with MNX/MXX — Redis 8.12+; probe `has_saddex`).
+* *Lists:* `ListOps` (LMOVEM/BLMOVEM multi-element moves with COUNT/EXACTLY selector + OBO/BULK ordering — Redis 8.10+; the grammar REQUIRES an ordering when a selector is given, enforced client-side; BLMOVEM timeout goes after WHERETO, before the selector block; probe `has_lmovem`).
+* *Search Admin:* `list_index_aliases` (FT.ALIASLIST alias fan-out — search module 8.10+; probe `has_ft_aliaslist`).
 * *Cluster Admin:* `ClusterAdmin` (SLOT-STATS, MIGRATION STATUS/START/STOP/ABORT/LOG — Redis 8.2+).
-* *Events:* `KeyspaceEvents`, `build_flags`, `enable_keyspace_events` (Redis 2.8+).
+* *Events:* `KeyspaceEvents`, `build_flags`, `enable_keyspace_events` (Redis 2.8+). Redis 8.8+ adds flags `o` (overwritten), `c` (type_changed), `d`/`b`/`a` (module/bitmap/array categories), and the subkey channels `S`/`T`/`I`/`V` (`__subkeyspace@`, `__subkeyevent@`, `__subkeyspaceitem@`, `__subkeyspaceevent@`) with length-prefixed payload helpers (`serialize_subkeys`, `parse_subkeys`, `parse_subkeyspace_payload`, `parse_subkeyevent_payload`, channel builders). Subkey events only fire when the type class flag (`h`/`s`/`A`) is also enabled. `A` alias = `g$lshztdxea`, excludes `m`/`n`/`o`/`c`.
 
 
 * **TODO Cleanup:** All TODOs resolved and documented inline (Sets explicitly unsupported, Geos use `Coordinates`, bytes in TAG are base64, `*` negation rejected, Non-IN right-hands raise `QueryNotSupportedError`, `Meta.key_separator` defaults to `:`, `verify_pipeline_response` intentionally minimal).

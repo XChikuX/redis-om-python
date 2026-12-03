@@ -196,6 +196,11 @@
                     "icon": "hourglass-half"
                 },
                 {
+                    "title": "Set & List Operations (8.10+)",
+                    "href": "/set_list_ops",
+                    "icon": "arrow-right-arrow-left"
+                },
+                {
                     "title": "Key Blessing (8.12+)",
                     "href": "/bless",
                     "icon": "shield-halved"

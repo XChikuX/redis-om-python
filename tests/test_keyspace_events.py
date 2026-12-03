@@ -9,6 +9,14 @@ from aredis_om.model.keyspace_events import (
     build_flags,
     disable_keyspace_events,
     enable_keyspace_events,
+    parse_subkeyevent_payload,
+    parse_subkeyspace_payload,
+    parse_subkeys,
+    serialize_subkeys,
+    subkeyevent_channel,
+    subkeyspace_channel,
+    subkeyspaceevent_channel,
+    subkeyspaceitem_channel,
 )
 
 from .conftest import py_test_mark_asyncio
@@ -34,6 +42,21 @@ class TestConstants:
         assert KeyspaceEvents.EVICTED_EVENTS == "e"
         assert KeyspaceEvents.KEY_MISS_EVENTS == "m"
         assert KeyspaceEvents.NEW_KEY_EVENTS == "n"
+
+    def test_redis_8_8_category_constants(self):
+        assert KeyspaceEvents.MODULE_COMMANDS == "d"
+        assert KeyspaceEvents.BITMAP_COMMANDS == "b"
+        assert KeyspaceEvents.ARRAY_COMMANDS == "a"
+        assert KeyspaceEvents.OVERWRITTEN_EVENTS == "o"
+        assert KeyspaceEvents.TYPE_CHANGED_EVENTS == "c"
+        assert KeyspaceEvents.OVERWRITTEN == "overwritten"
+        assert KeyspaceEvents.TYPE_CHANGED == "type_changed"
+
+    def test_subkey_channel_constants(self):
+        assert KeyspaceEvents.SUBKEYSPACE == "S"
+        assert KeyspaceEvents.SUBKEYEVENT == "T"
+        assert KeyspaceEvents.SUBKEYSPACE_ITEM == "I"
+        assert KeyspaceEvents.SUBKEYSPACE_EVENT == "V"
 
     def test_presets(self):
         assert KeyspaceEvents.ALL_EVENTS_PRESET == "AKE"
@@ -68,6 +91,65 @@ class TestBuildFlags:
         flags = build_flags(KeyspaceEvents.ALL_EVENTS_PRESET)
         # "AKE" → sorted: AEK
         assert "".join(sorted(flags)) == "AEK"
+
+
+class TestSubkeyHelpers:
+    """Payload formats verified against
+    https://redis.io/docs/latest/develop/pubsub/subkeyspace-notifications/
+    and src/notify.c (Redis 8.12).
+    """
+
+    def test_serialize_subkeys(self):
+        assert serialize_subkeys(["field1", "field2"]) == "6:field1,6:field2"
+        assert serialize_subkeys([]) == ""
+
+    def test_serialize_subkeys_bytes(self):
+        assert serialize_subkeys([b"foo"]) == "3:foo"
+
+    def test_parse_subkeys_roundtrip(self):
+        payload = serialize_subkeys(["alpha", "b", "gamma-3"])
+        assert parse_subkeys(payload) == ["alpha", "b", "gamma-3"]
+
+    def test_parse_subkeys_docs_example(self):
+        assert parse_subkeys("6:field1,6:field2") == ["field1", "field2"]
+
+    def test_parse_subkeys_malformed(self):
+        with pytest.raises(ValueError):
+            parse_subkeys("field1")
+        with pytest.raises(ValueError):
+            parse_subkeys("99:field1")
+
+    def test_channels(self):
+        assert subkeyspace_channel(0, "myhash") == "__subkeyspace@0__:myhash"
+        assert subkeyevent_channel(2, "hset") == "__subkeyevent@2__:hset"
+        assert (
+            subkeyspaceitem_channel(0, "myhash", "field1")
+            == "__subkeyspaceitem@0__:myhash\nfield1"
+        )
+        assert (
+            subkeyspaceevent_channel(1, "hset", "myhash")
+            == "__subkeyspaceevent@1__:hset|myhash"
+        )
+
+    def test_parse_subkeyspace_payload(self):
+        event, subkeys = parse_subkeyspace_payload("hset|6:field1,6:field2")
+        assert event == "hset"
+        assert subkeys == ["field1", "field2"]
+
+    def test_parse_subkeyspace_payload_malformed(self):
+        with pytest.raises(ValueError):
+            parse_subkeyspace_payload("hset")
+
+    def test_parse_subkeyevent_payload(self):
+        key, subkeys = parse_subkeyevent_payload("6:myhash|6:field1,6:field2")
+        assert key == "myhash"
+        assert subkeys == ["field1", "field2"]
+
+    def test_parse_subkeyevent_payload_malformed(self):
+        with pytest.raises(ValueError):
+            parse_subkeyevent_payload("myhash|hset")
+        with pytest.raises(ValueError):
+            parse_subkeyevent_payload("hset|6:field1")
 
 
 class TestEnableDisable:

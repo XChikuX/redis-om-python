@@ -23,7 +23,7 @@ from aredis_om.model.keyspace_events import KeyspaceEvents
 | --- | --- | --- |
 | Prefix | `KeyspaceEvents.KEYSPACE_PREFIX` (`"K"`) | Use the `__keyspace__` channel namespace |
 | Prefix | `KeyspaceEvents.KEYEVENT_PREFIX` (`"E"`) | Use the `__keyevent__` channel namespace |
-| Prefix | `KeyspaceEvents.ALL_KEY_EVENTS_ALIAS` (`"A"`) | Alias for `"g$lshzxet"` |
+| Prefix | `KeyspaceEvents.ALL_KEY_EVENTS_ALIAS` (`"A"`) | Alias for `"g$lshztdxea"` (excludes `m`, `n`, `o`, `c`) |
 | Category | `KeyspaceEvents.GENERIC_COMMANDS` (`"g"`) | `DEL`, `EXPIRE`, `RENAME`, ... |
 | Category | `KeyspaceEvents.STRING_COMMANDS` (`"$"`) | `SET`, `SETRANGE`, ... |
 | Category | `KeyspaceEvents.LIST_COMMANDS` (`"l"`) | `LPUSH`, `RPUSH`, ... |
@@ -31,15 +31,22 @@ from aredis_om.model.keyspace_events import KeyspaceEvents
 | Category | `KeyspaceEvents.HASH_COMMANDS` (`"h"`) | `HSET`, `HDEL`, ... |
 | Category | `KeyspaceEvents.SORTED_SET_COMMANDS` (`"z"`) | `ZADD`, `ZREM`, ... |
 | Category | `KeyspaceEvents.STREAM_COMMANDS` (`"t"`) | `XADD`, `XDEL`, ... |
+| Category | `KeyspaceEvents.MODULE_COMMANDS` (`"d"`) | Module key type events (8.8+) |
+| Category | `KeyspaceEvents.BITMAP_COMMANDS` (`"b"`) | Bitmap commands (8.8+) |
+| Category | `KeyspaceEvents.ARRAY_COMMANDS` (`"a"`) | Array commands (8.8+) |
 | Special | `KeyspaceEvents.EXPIRED_EVENTS` (`"x"`) | Key expiry events |
 | Special | `KeyspaceEvents.EVICTED_EVENTS` (`"e"`) | `maxmemory` eviction events |
 | Special | `KeyspaceEvents.KEY_MISS_EVENTS` (`"m"`) | Miss events |
-| Special | `KeyspaceEvents.NEW_KEY_EVENTS` (`"n"`) | New-key events |
+| Special | `KeyspaceEvents.NEW_KEY_EVENTS` (`"n"`) | New-key events (8.8+) |
+| Special | `KeyspaceEvents.OVERWRITTEN_EVENTS` (`"o"`) | Key-overwritten events (8.8+) |
+| Special | `KeyspaceEvents.TYPE_CHANGED_EVENTS` (`"c"`) | Key type-changed events (8.8+) |
 | Preset | `KeyspaceEvents.ALL_EVENTS_PRESET` (`"AKE"`) | All events, both prefixes |
 | Preset | `KeyspaceEvents.EXPIRATIONS_PRESET` (`"Ex"`) | Expired events only |
 
 The same module also exposes the **event identifier strings** that are
-published on the channel (e.g. `KeyspaceEvents.EXPIRED == "expired"`).
+published on the channel (e.g. `KeyspaceEvents.EXPIRED == "expired"`,
+`KeyspaceEvents.NEW == "new"`, `KeyspaceEvents.OVERWRITTEN ==
+"overwritten"`, `KeyspaceEvents.TYPE_CHANGED == "type_changed"`).
 Use them to match against incoming Pub/Sub messages.
 
 ## Building flag combinations
@@ -114,6 +121,57 @@ Notifications are published on the standard Pub/Sub channels. Use
 For example, with `flags = "Ex"`, the channel
 `__keyevent@0__:expired` publishes whenever a key expires in database
 0.
+
+## Subkey notifications (Redis 8.8+)
+
+Redis 8.8 extends the notification system to the **subkey** level — the
+affected hash fields, set members, JSON paths, or array elements are
+carried in the message payload. Four new flags enable four new channel
+families, independent from `K`/`E`:
+
+| Flag | Constant | Channel | Payload |
+| --- | --- | --- |
+| `"S"` | `KeyspaceEvents.SUBKEYSPACE` | `__subkeyspace@<db>__:<key>` | `<event>\|<subkeys>` |
+| `"T"` | `KeyspaceEvents.SUBKEYEVENT` | `__subkeyevent@<db>__:<event>` | `<len>:<key>\|<subkeys>` |
+| `"I"` | `KeyspaceEvents.SUBKEYSPACE_ITEM` | `__subkeyspaceitem@<db>__:<key>\n<subkey>` | `<event>` |
+| `"V"` | `KeyspaceEvents.SUBKEYSPACE_EVENT` | `__subkeyspaceevent@<db>__:<event>\|<key>` | `<subkeys>` |
+
+Subkeys are encoded length-prefixed (`3:foo,5:hello`) so names containing
+delimiters stay binary-safe. pyredis-om ships helpers so you never parse
+by hand:
+
+```python
+from aredis_om.model.keyspace_events import (
+    subkeyspace_channel, subkeyevent_channel,
+    subkeyspaceitem_channel, subkeyspaceevent_channel,
+    serialize_subkeys, parse_subkeys,
+    parse_subkeyspace_payload, parse_subkeyevent_payload,
+    build_flags, enable_keyspace_events,
+)
+
+# Enable subkey channels for hashes (type class "h" is required too —
+# subkey events are only delivered when the type's class flag is on).
+await enable_keyspace_events(db, build_flags("S", "T", "h"))
+
+# Subscribe to everything that happens to one key.
+channel = subkeyspace_channel(0, "myhash")
+# payload "hset|6:field1,6:field2" →
+event, subkeys = parse_subkeyspace_payload("hset|6:field1,6:field2")
+# → ("hset", ["field1", "field2"])
+
+# Or from the event side:
+key, subkeys = parse_subkeyevent_payload("6:myhash|6:field1")
+# → ("myhash", ["field1"])
+```
+
+Events that emit subkeys include `hset`, `hdel`, `hexpire`, `hpersist`,
+`hexpired`, `sadd`, `srem`, `sexpire`, `spersist`, and `sexpired` (see
+the [server docs][subkey-docs] for the full matrix). Server-side
+safeguards: events whose name contains `|` are skipped on the
+`__subkeyspace`/`__subkeyspaceevent` channels, and keys containing `\n`
+are skipped on `__subkeyspaceitem`.
+
+[subkey-docs]: https://redis.io/docs/latest/develop/pubsub/subkeyspace-notifications/
 
 ## API reference
 

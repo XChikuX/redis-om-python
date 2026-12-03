@@ -1,0 +1,145 @@
+---
+title: Set and List Operations
+description: Materialisation-free set cardinality (SUNIONCARD/SDIFFCARD), SADDEX with per-add expiry, and multi-element list moves (LMOVEM/BLMOVEM).
+---
+
+# Set and List Operations (Redis 8.10+ / 8.12+)
+
+This page covers three Redis 8.x command families that pyredis-om wraps
+as thin, async-first helpers:
+
+* **`SetOps`** — `SUNIONCARD` / `SDIFFCARD` (8.10+) and `SADDEX` (8.12+)
+* **`ListOps`** — `LMOVEM` / `BLMOVEM` (8.10+)
+
+Every method is a single `execute_command` round trip (redis-py has no
+high-level bindings for these commands in the supported range) and the
+sync mirrors in `redis_om` expose the identical API.
+
+## Set cardinality without materialisation (8.10+)
+
+`SUNIONCARD` and `SDIFFCARD` return the **number** of members in a
+union / difference without creating a temporary result key — no write
+amplification, no key churn, and an early-exit `LIMIT` for existence-style
+checks:
+
+| Command | Wrapper method |
+| --- | --- |
+| `SUNIONCARD numkeys key... [APPROX] [LIMIT n]` | `await ops.sunion_card(*keys, approx=False, limit=None)` |
+| `SDIFFCARD numkeys key... [LIMIT n]` | `await ops.sdiff_card(*keys, limit=None)` |
+
+> **Server requirement**: Redis 8.10+.
+
+```python
+from aredis_om import SetOps, get_redis_connection
+
+db = get_redis_connection()
+ops = SetOps(db)
+
+# "Is the user in ANY of these groups?" — no temp key, stops after 1 hit.
+missing = await ops.sdiff_card("user:bob:roles", "guest-roles", limit=1)
+if missing == 0:
+    print("guest access granted")
+
+# Approximate union size (may be cheaper on very large sets).
+approx = await ops.sunion_card("followers:a", "followers:b", approx=True)
+```
+
+## SADDEX — SADD with per-add expiration (8.12+)
+
+`SADDEX` adds members with optional TTL semantics (mirroring `SET`'s
+expiration options) and existence conditions:
+
+* `MNX` — only add members that do **not** already exist.
+* `MXX` — only add members that **already** exist (useful to "renew"
+  expiring members without resurrecting removed ones).
+* `EX` / `PX` / `EXAT` / `PXAT` / `KEEPTTL` — per-add expiration.
+
+The command returns `1` when at least one member was added, updated or
+deleted, `0` otherwise. Read the per-member TTLs back with the
+[Set Member TTL](/set_member_ttl) helpers.
+
+> **Server requirement**: Redis 8.12+. Use `has_saddex(db)` to guard
+> caller code on older builds (including Valkey).
+
+```python
+from aredis_om import SetOps, has_saddex, get_redis_connection
+
+db = get_redis_connection()
+ops = SetOps(db)
+
+if await has_saddex(db):
+    # Add sessions with a 1-hour TTL; NX keeps existing countdowns.
+    changed = await ops.saddex("sessions:today", "alice", "bob", ex=3600, condition="MNX")
+    # → True
+
+    # Renew only members that are still present (MXX).
+    await ops.saddex("sessions:today", "alice", ex=3600, condition="MXX")
+```
+
+## Multi-element list moves (8.10+)
+
+`LMOVEM` atomically moves up to — or exactly — a number of elements
+between lists and returns them in destination order; `BLMOVEM` is the
+blocking variant. One round trip replaces N sequential `LMOVE` calls:
+
+| Command | Wrapper method |
+| --- | --- |
+| `LMOVEM src dst WHEREFROM WHERETO [COUNT n \| EXACTLY n] ORDERING` | `await ops.lmovem(src, dst, wherefrom, whereto, count=/exactly=, ordering=)` |
+| `BLMOVEM src dst WHEREFROM WHERETO timeout [...]` | `await ops.blmovem(src, dst, wherefrom, whereto, timeout=, count=/exactly=, ordering=)` |
+
+Semantics:
+
+* `COUNT n` — move **up to** *n* elements (fewer is fine).
+* `EXACTLY n` — move **exactly** *n* elements or nothing at all (the
+  reply is `None`; `BLMOVEM` keeps waiting until the batch is available
+  or the timeout expires).
+* `OBO` — one-by-one semantics: identical end state to *n* sequential
+  `LMOVE` calls.
+* `BULK` — the batch is pushed as one block (cheaper, different
+  ordering).
+
+Per the command grammar, a `COUNT`/`EXACTLY` selector **must** be paired
+with an `OBO`/`BULK` ordering — the wrapper enforces this client-side
+and raises `ValueError` otherwise. Calling without a selector moves a
+single element (like `LMOVE`).
+
+> **Server requirement**: Redis 8.10+. Use `has_lmovem(db)` to guard
+> caller code.
+
+```python
+from aredis_om import ListOps, get_redis_connection
+
+db = get_redis_connection()
+ops = ListOps(db)
+
+# Batch hand-off: drain up to 100 jobs per round trip, in order.
+while True:
+    batch = await ops.lmovem("jobs:pending", "jobs:working", "LEFT", "RIGHT",
+                             count=100, ordering="OBO")
+    if not batch:
+        break
+    process(batch)
+
+# Blocking worker: wait for exactly 10 items, give up after 5 s.
+batch = await ops.blmovem("jobs:pending", "jobs:working", "LEFT", "RIGHT",
+                          timeout=5.0, exactly=10, ordering="OBO")
+# → None on timeout, else exactly 10 elements
+```
+
+## Capability probes
+
+| Probe | Returns `True` when |
+| --- | --- |
+| `has_saddex(db)` | the server supports `SADDEX` (Redis 8.12+) |
+| `has_lmovem(db)` | the server supports `LMOVEM` (Redis 8.10+) |
+
+Both use `COMMAND INFO` and are safe to call on any server.
+
+## Sync API
+
+The generated `redis_om` package exposes the same classes with
+synchronous methods:
+
+```python
+from redis_om import SetOps, ListOps
+```
