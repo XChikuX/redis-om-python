@@ -10,14 +10,13 @@ maintainers = [
 ]
 license = "LGPL-3.0-or-later"
 readme = "README.md"
-requires-python = ">=3.10,<4.0"
+requires-python = ">=3.11,<4.0"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Topic :: Database",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -122,3 +121,6 @@ ignore = [
 # isort-compatible settings matching our black profile
 force-single-line = false
 lines-after-imports = 2
+
+[tool.uv]
+override-dependencies = ["filelock>=4.2.1"]

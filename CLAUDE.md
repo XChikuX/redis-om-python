@@ -20,7 +20,7 @@ Object mapping library for Redis built on Pydantic v2, utilizing Redis Search an
 
 ### Repository Facts
 
-* **Version / Python:** `pyproject.toml` is authoritative. Python `>=3.10,<4.0` (CI tests 3.10–3.14).
+* **Version / Python:** `pyproject.toml` is authoritative. Python `>=3.11,<4.0` (CI tests 3.11–3.15).
 * **Source of Truth:** All manual edits belong in `aredis_om/` or `tests/`.
 * **Generated Artifacts:** `redis_om/` and `tests_sync/` (generated via `make sync`; git-ignored).
 * **Tooling:** `uv` manages dependencies/workflows. `uv.lock` is committed (commit `4dcd256`) to enable CI caching; treat it as the source of truth for reproducible installs and bump it via `uv lock` when `pyproject.toml` changes.

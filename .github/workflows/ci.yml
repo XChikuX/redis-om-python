@@ -25,7 +25,7 @@ jobs:
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-            - name: Setup Python 3.10+
+            - name: Setup Python
               uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
               with:
                   python-version: ${{env.pythonversion}}
@@ -70,7 +70,7 @@ jobs:
         strategy:
             matrix:
                 os: [ubuntu-latest]
-                pyver: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+                pyver: ["3.11", "3.12", "3.13", "3.14", "3.15"]
             fail-fast: true
         services:
             redis:
@@ -197,7 +197,7 @@ jobs:
         needs: lint
         strategy:
             matrix:
-                pyver: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+                pyver: ["3.11", "3.12", "3.13", "3.14", "3.15"]
             fail-fast: false
         runs-on: ubuntu-latest
         timeout-minutes: 25

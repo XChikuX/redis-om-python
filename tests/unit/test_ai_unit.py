@@ -230,6 +230,18 @@ class TestStandaloneSyncTwin:
         assert _redisvl_native_resp3_shapes(twin) is False
         assert twin.connection_pool.connection_kwargs.get("protocol") != 3
 
+    def test_async_retry_object_is_not_forwarded(self):
+        import redis.asyncio as aredis
+
+        source = aredis.Redis()
+        assert "retry" in source.connection_pool.connection_kwargs
+
+        twin = _standalone_sync_twin(source)
+
+        from redis.retry import Retry as SyncRetry
+
+        assert isinstance(twin.connection_pool.connection_kwargs["retry"], SyncRetry)
+
 
 class TestRedisvlCompatibleClient:
     def test_default_protocol_client_is_returned_unchanged(self):
@@ -255,6 +267,16 @@ class TestRedisvlCompatibleClient:
         client = SimpleNamespace(connection_pool=_FlakyPool())
         assert _redisvl_compatible_client(client) is client
 
+    def test_native_resp3_async_client_is_cloned(self):
+        import redis.asyncio as aredis
+
+        client = aredis.Redis(protocol=3)
+
+        compatible = _redisvl_compatible_client(client)
+
+        assert compatible is not client
+        assert _redisvl_native_resp3_shapes(compatible) is False
+
 
 class TestSyncClientForModel:
     def test_sync_client_is_returned_with_a_shape_aware_ft(self):
@@ -277,6 +299,22 @@ class TestResp2ClientForModel:
         assert kwargs["protocol"] == 2
         assert clone.connection_pool.max_connections == 7
         assert kwargs["host"] == "127.0.0.1"
+
+    def test_async_client_is_cloned_onto_resp2(self):
+        import redis.asyncio as aredis
+
+        source = aredis.Redis(host="127.0.0.1", port=6380)
+
+        clone = resp2_client_for_model(None, source, caller="unit", max_connections=5)
+
+        assert isinstance(clone, aredis.Redis)
+        assert clone.connection_pool.connection_kwargs["protocol"] == 2
+        assert clone.connection_pool.max_connections == 5
+
+    def test_default_connection_is_cloned(self):
+        clone = resp2_client_for_model(None)
+
+        assert clone.connection_pool.connection_kwargs["protocol"] == 2
 
     def test_exotic_client_is_returned_unchanged(self):
         client = object()

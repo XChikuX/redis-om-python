@@ -25,14 +25,12 @@ pip install 'pyredis-om[redisvl-sql]'    # adds redisvl's SQL support (sql-redis
 ### RedisVL version compatibility
 
 Redis OM's redisvl integration is tested against redisvl **0.27.2,
-0.28.0 and 0.32.0**. The floor stays at `0.27.2` because redisvl 0.32.0
-dropped Python 3.10 (its own floor is Python >= 3.11): on Python 3.10,
-pip resolves `redisvl` to 0.31.0, and every feature on this page still
-works there. On Python >= 3.11 you get redisvl 0.32–0.33, which add
-RESP3 reply-shape support for standard queries, cluster-safe index
-operations, OpenTelemetry instrumentation for the semantic cache, and
-`SemanticCache(refresh_ttl_on_hit=...)` (wired through
-`get_semantic_cache(..., refresh_ttl_on_hit=...)`).
+0.28.0 and 0.32.0**. The floor stays at `0.27.2` for compatibility with
+older environments; current Python versions resolve `redisvl` to
+0.32–0.33, which add RESP3 reply-shape support for standard queries,
+cluster-safe index operations, OpenTelemetry instrumentation for the
+semantic cache, and `SemanticCache(refresh_ttl_on_hit=...)` (wired
+through `get_semantic_cache(..., refresh_ttl_on_hit=...)`).
 
 Notes for specific redisvl versions:
 

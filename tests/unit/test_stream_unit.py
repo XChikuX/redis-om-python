@@ -280,7 +280,7 @@ class TestTrim:
         assert db.calls[-1] == ["XTRIM", "s", "DELREF", "MINID", "10-0"]
 
         await stream.trim(minid="10-0")
-        assert db.calls[-1] == ["XTRIM", "s", "DELREF", "MINID", "~", "10-0"]
+        assert db.calls[-1] == ["XTRIM", "s", "MINID", "~", "10-0"]
 
     @pytest.mark.asyncio
     async def test_strategy_dropped_when_unsupported(self):
