@@ -168,6 +168,77 @@ def _resp3_row_to_key_fields(row: Any) -> Optional[List[Any]]:
     return flat
 
 
+def resp2_search_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
+    """Convert a RESP2 ``FT.SEARCH`` reply into the RESP3 map shape.
+
+    Valkey Search answers ``FT.SEARCH`` with the RESP2 flat list even on a
+    RESP3 connection, while redis-py picks its parser from the *client*
+    protocol option.  When the client believes it speaks RESP3 the flat list
+    reaches the RESP3 map parser and raises ``AttributeError: 'list' object
+    has no attribute 'items'``.  This converts the flat list into the map
+    shape the RESP3 parser expects.
+
+    Returns ``None`` when *raw* is not a RESP2-shaped reply.
+    """
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    try:
+        total = int(raw[0] or 0)
+    except (TypeError, ValueError):
+        return None
+    results: List[Dict[str, Any]] = []
+    index = 1
+    while index + 1 < len(raw):
+        key = raw[index]
+        fields = raw[index + 1]
+        entry: Dict[str, Any] = {}
+        if key is not None:
+            entry["id"] = key
+        extra: Dict[str, Any] = {}
+        if isinstance(fields, (list, tuple)):
+            for i in range(0, len(fields) - 1, 2):
+                extra[_decode_text(fields[i])] = fields[i + 1]
+        entry["extra_attributes"] = extra
+        results.append(entry)
+        index += 2
+    return {"total_results": total, "results": results}
+
+
+def resp2_aggregate_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
+    """Convert a RESP2 ``FT.AGGREGATE`` reply into the RESP3 map shape.
+
+    Returns ``None`` when *raw* is not a RESP2-shaped reply.
+    """
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    try:
+        total = int(raw[0] or 0)
+    except (TypeError, ValueError):
+        return None
+    results: List[Dict[str, Any]] = []
+    for row in raw[1:]:
+        if isinstance(row, dict):
+            results.append(row)
+            continue
+        if not isinstance(row, (list, tuple)):
+            continue
+        extra: Dict[str, Any] = {}
+        for i in range(0, len(row) - 1, 2):
+            extra[_decode_text(row[i])] = row[i + 1]
+        results.append({"extra_attributes": extra})
+    return {"total_results": total, "results": results}
+
+
+def resp2_info_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
+    """Convert a RESP2 ``FT.INFO`` reply into the RESP3 map shape.
+
+    Returns ``None`` when *raw* is not a RESP2-shaped reply.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return None
+    return {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+
+
 def split_search_response(
     raw: Any,
     protocol: Optional[int] = None,

@@ -435,12 +435,14 @@ def get_redisvl_index(
         _strip_async_incompatible_pool_kwargs,
         is_async_client,
     )
+    from aredis_om.model.search_shim import shape_aware_client
 
     if async_client:
         from redisvl.index import AsyncSearchIndex
 
         return AsyncSearchIndex(
-            schema=schema, redis_client=_redisvl_compatible_client(redis_client)
+            schema=schema,
+            redis_client=shape_aware_client(_redisvl_compatible_client(redis_client)),
         )
     else:
         from redisvl.index import SearchIndex
@@ -454,7 +456,7 @@ def get_redisvl_index(
         else:
             redis_client = _redisvl_compatible_client(redis_client)
         _strip_async_incompatible_pool_kwargs(redis_client)
-        return SearchIndex(schema=schema, redis_client=redis_client)
+        return SearchIndex(schema=schema, redis_client=shape_aware_client(redis_client))
 
 
 async def hybrid_search(

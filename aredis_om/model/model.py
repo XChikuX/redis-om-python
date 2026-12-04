@@ -1690,6 +1690,7 @@ class FindQueryCursor:
         self.count = count
         self.total = total
         self._buffer: deque = deque(results or [])
+        self._rows_seen = len(self._buffer)
 
     def __aiter__(self):
         return self
@@ -1792,7 +1793,13 @@ class FindQueryCursor:
         aggregate_result, self.cursor_id = self._split_cursor_result(
             raw_result, protocol=protocol
         )
-        return await self._models_from_aggregate_result(self.model, aggregate_result)
+        page = await self._models_from_aggregate_result(self.model, aggregate_result)
+        self._rows_seen += len(page)
+        if self.cursor_id == 0 and (self.total or 0) < self._rows_seen:
+            # Some engines (valkey-search) report the per-chunk row count in
+            # cursor replies instead of the total number of matching rows.
+            self.total = self._rows_seen
+        return page
 
     async def all(self) -> Sequence["RedisModel"]:
         """Read every remaining cursor page into memory.
@@ -5244,11 +5251,14 @@ class JsonModel(RedisModel, abc.ABC):
             for type_name in ("ReJSON-RL", "JSON"):
                 if type_name != "ReJSON-RL" and found_any:
                     break
-                async for pk in _scan_type(type_name):
-                    found_any = True
-                    if pk not in seen:
-                        seen.add(pk)
-                        yield pk
+                try:
+                    async for pk in _scan_type(type_name):
+                        found_any = True
+                        if pk not in seen:
+                            seen.add(pk)
+                            yield pk
+                except ResponseError:
+                    continue
 
         return _generator()
 

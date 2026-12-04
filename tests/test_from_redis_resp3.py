@@ -299,7 +299,10 @@ class TestLiveRespParity:
         try:
             await db.execute_command("FT.DROPINDEX", idx, "DD")
         except Exception:
-            pass
+            try:
+                await db.execute_command("FT.DROPINDEX", idx)
+            except Exception:
+                pass
         await db.execute_command(
             "FT.CREATE",
             idx,

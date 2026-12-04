@@ -292,12 +292,14 @@ def sync_client_for_model(
             client = get_redis_connection()
         else:
             client = model_cls.db()
+    from aredis_om.model.search_shim import shape_aware_client
+
     if not is_async_client(client):
         # Clients using native RESP3 reply shapes get a default-protocol
         # clone for redisvl; everything else is returned unchanged.
         compatible = _redisvl_compatible_client(client)
         _strip_async_incompatible_pool_kwargs(compatible)
-        return compatible
+        return shape_aware_client(compatible)
     if isinstance(client, AsyncRedisCluster):
         from aredis_om.model.model import RedisModelError
 
@@ -308,7 +310,7 @@ def sync_client_for_model(
         )
     twin = _standalone_sync_twin(client)
     _strip_async_incompatible_pool_kwargs(twin)
-    return twin
+    return shape_aware_client(twin)
 
 
 def resp2_client_for_model(
