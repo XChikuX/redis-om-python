@@ -26,6 +26,7 @@ except ImportError:
     HAS_STRAWBERRY = False
 
 from aredis_om import EmbeddedJsonModel, Field, JsonModel, Migrator
+from tests.conftest import valkey_unsupported
 
 pytestmark = [
     pytest.mark.skipif(not HAS_STRAWBERRY, reason="strawberry-graphql not installed"),
@@ -266,6 +267,7 @@ async def test_strawberry_filter_by_ethnicity():
     assert results[0].fname == "Alice"
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
 @pytest.mark.asyncio
 async def test_strawberry_filter_by_interests():
     """Filter users by interests (full-text search list field)."""

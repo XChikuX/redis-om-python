@@ -1,363 +1,176 @@
 ---
-title: Upcoming Valkey Support
-description: Empirically verified compatibility between pyredis-om and Valkey (valkey-search 1.2.0), with documented limitations and planned workarounds.
+title: Valkey Support
+description: Empirically verified compatibility between pyredis-om and Valkey (valkey 9.2, valkey-search 1.3), including the reply-shape shim and the remaining server-side gaps.
 ---
 
-# Upcoming Valkey Support
+# Valkey Support
 
-> **Status: IN PROGRESS.** pyredis-om runs against [Valkey](https://valkey.io/)
-> today for `HashModel` CRUD and a subset of query features. This page
-> documents the **empirically verified** gaps against valkey-search 1.2.0
-> (the version shipped in `valkey/valkey-bundle:alpine`) and the planned
-> handling for each. Nothing on this page is yet implemented as automatic
-> behaviour — it is the spec we are working from.
+pyredis-om runs against [Valkey](https://valkey.io/) using the **same Redis
+command surface** it uses against Redis — no Valkey-specific command wrappers.
+Where Valkey differs at the wire level, a shim inside pyredis-om adapts the
+reply so the existing code path keeps working.
 
-Every claim below was verified by running the exact command against a live
-`valkey/valkey-bundle:alpine` container (valkey-search **1.2.0**, module
-version `66048`) and cross-checked against the official command reference at
-[valkey.io/commands](https://valkey.io/commands/). Where the docs and the
-server disagreed, the server won.
+This page documents what was verified against a live
+`valkey/valkey-bundle:alpine` container (valkey **9.2.1**, valkey-search
+**1.3.0**, valkey-json **1.1.0**, redis-py **8.1.0**, redisvl **0.32.0**), and
+the gaps that remain server-side.
 
-## Test environment
+## What works
 
-```bash
-# docker-compose.yml
-valkey:
-  image: "valkey/valkey-bundle:alpine"
-  ports:
-    - "6381:6379"
-```
-
-```bash
-docker exec redis-om-python-valkey-1 valkey-cli MODULE LIST
-# name=search ver=66048 path=/usr/lib/valkey/libsearch.so
-# name=json   ver=10002 path=/usr/lib/valkey/libjson.so
-# name=bf     ver=10001 path=/usr/lib/valkey/libvalkey_bloom.so
-# name=ldap   ver=16843007 path=/usr/lib/valkey/libvalkey_ldap.so
-# name=lua    ver=1      path=lua
-```
-
-Module version `66048` decodes as `(1 << 16) | (2 << 8) | 0` → **valkey-search
-1.2.0**, which is the release that [added TEXT indexing and
-search](https://github.com/valkey-io/valkey-search/releases/tag/1.2.0).
-
-## What works today
-
-These were tested against the live container and pass:
-
-| Feature | Notes |
+| Area | Status |
 | --- | --- |
-| `HashModel` CRUD (`save`, `get`, `update`, `delete`, `all_pks`) | No modules required; works on plain Valkey too |
-| `JsonModel` CRUD with flat documents | Requires ValkeyJSON (bundled) |
-| `FT.CREATE` with `NUMERIC`, `TAG`, `TEXT`, `VECTOR` field types | All four supported as of 1.2.0 |
-| `FT.SEARCH` with explicit filters (`@field:{tag}`, `@field:[min max]`) | Works |
-| `FT.AGGREGATE` plain (no cursor) — `GROUPBY`, `REDUCE`, `SORTBY`, `LIMIT`, `APPLY`, `FILTER` | [Docs](https://valkey.io/commands/ft.aggregate/); supported since 1.1.0 |
-| Reducers: `COUNT`, `COUNT_DISTINCT`, `SUM`, `MIN`, `MAX`, `AVG`, `STDDEV` | Full list per the FT.AGGREGATE docs |
-| `FT.DROPINDEX`, `FT.INFO`, `FT._LIST` | All present |
-| KNN vector queries with `PARAMS` | Works |
-| `redis-py` as the client | Works; `valkey-py` also works but offers no advantage (see below) |
+| `HashModel` CRUD, validation, pipelines | Works (no modules needed) |
+| `JsonModel` CRUD, embedded models, `get_value`, `get_many` | Works |
+| `FT.CREATE` with `NUMERIC`, `TAG`, `TEXT`, `VECTOR` | Works, including `Field(full_text_search=True)`'s dual TAG+TEXT schema |
+| `FIND` / `find()` with no filter (`*`), explicit filters, `IN`, `NOT_IN`, `OR`/`AND`/`NOT` | Works on valkey-search 1.3 |
+| Sorting, offset/limit pagination, KNN queries with `PARAMS` | Works |
+| `FT.AGGREGATE` including `WITHCURSOR` / `FT.CURSOR READ/DEL` | Works; cursor `total` is corrected client-side (see below) |
+| `FT.DROPINDEX`, `FT.INFO`, `FT._LIST` | Works |
+| `Migrator().run()` (drop + create, and versioned physical indexes) | Works |
+| RedisVL: schema conversion, index creation, vector/text/hybrid-free queries | Works through the reply-shape shim |
+| AI extensions: semantic cache, message history, embedding cache | Works; index teardown retries without `DD` |
+| `valkey/valkey:9-alpine` (no modules) | HashModel CRUD and OSS commands |
 
-## Empirically verified limitations
+The async and sync packages are both verified; the full suite is green on
+Valkey except for the explicitly skipped server-side gaps below.
 
-Each row below was reproduced against the live server. The "Error" column is
-the literal server response.
+## Reply-shape shim
 
-### 1. `FT.SEARCH '*'` is rejected — no "match all" query
-
-<Warning>
-**This is the highest-impact gap.** Every `Model.find()` call with no filter
-arguments defaults to the RediSearch `*` query and will fail on Valkey.
-</Warning>
-
-**Server response:**
-
-```
-FT.SEARCH idx '*'
-# => Invalid query string syntax
-```
-
-**Why:** This is intentional, not a bug. [valkey-search PR
-#283](https://github.com/valkey-io/valkey-search/pull/283) ("Reject queries
-when no valid pre-filter and no vector filter is provided") made a filter
-expression **mandatory**. Valkey-search's query model requires at least one
-predicate; there is no universal "match all documents" syntax.
-
-**Workarounds that DO work:**
-
-| Query | Result |
-| --- | --- |
-| `*` (RediSearch standard) | ❌ `Invalid query string syntax` |
-| `''` (empty string) | ❌ `Invalid query string syntax` |
-| `@field:{*}` | ❌ `Tag string '*' is too short for prefix wildcard` |
-| `@numeric_field:[-inf +inf]` | ✅ Matches all docs with that field |
-| `@tag_field:{known_value}` | ✅ Matches docs with that tag |
-
-The only reliable "match all" workaround requires an indexed `NUMERIC` field
-to range over. That is not something every model has.
-
-**Planned handling:** Open design question — see
-[Design decisions](#design-decisions-pending) below.
-
-### 2. Dual `TAG` + `TEXT` on the same source field is rejected
-
-A field declared `Field(index=True, full_text_search=True)` currently emits
-**both** a `TAG` and a `TEXT` index entry pointing at the same source:
+**The core difference:** Redis 8 answers `FT.SEARCH` / `FT.AGGREGATE` /
+`FT.INFO` with RESP3 maps when the connection speaks RESP3, while
+valkey-search answers with the RESP2 flat-array shapes *even on a RESP3
+connection*. redis-py chooses its reply parser from the **client** option
+(`protocol`), not from the shape the server actually sent. A default
+redis-py ≥ 8 connection therefore negotiates RESP3, receives Valkey's flat
+list, and raises:
 
 ```
-bio TAG SEPARATOR | bio AS bio_fts TEXT
+AttributeError: 'list' object has no attribute 'items'
 ```
 
-Valkey rejects this:
+`aredis_om/model/search_shim.py` fixes this without touching the connection:
 
-```
-FT.CREATE idx ON HASH PREFIX 1 t: SCHEMA bio TAG SEPARATOR | bio AS bio_fts TEXT
-# => Duplicate field in schema - bio
-```
+- `shape_aware_client(client)` replaces the client's `ft()` factory so the
+  `Search` object reshapes a flat reply into the RESP3 map shape before
+  redis-py's parser sees it. The reshape runs **only** when the client is in
+  RESP3 mode and the reply is a list, so Redis 8 map replies pass through
+  untouched (`isinstance` check, no copies).
+- The client instance is modified in place (guarded by a flag), so
+  `isinstance` checks in redisvl keep working.
+- `ensure_redisvl_shims()` additionally wraps redisvl's
+  `RedisConnectionFactory.sync_to_async_redis` (redisvl extensions derive a
+  fresh async client from the injected sync client — the derived client would
+  otherwise miss the `ft()` override) and patches
+  `SearchIndex.delete` / `AsyncSearchIndex.delete` to retry without `DD`
+  (valkey-search rejects the flag; the fallback clears the index keys first
+  to preserve `drop=True` semantics).
 
-RediSearch tolerates the duplication; valkey-search does not.
+The shim is installed by `get_redisvl_index()` and by the AI-extension client
+helpers (`sync_client_for_model`); OM's own query path already used the
+protocol-aware parsers in `aredis_om/model/resp3_shim.py`.
 
-**Affected code:** `HashModel.schema_for_type` and
-`JsonModel.schema_for_type` in `aredis_om/model/model.py` (the
-`full_text_search=True` branches). Every test fixture using `bio: str =
-Field(index=True, full_text_search=True)` fails at index creation time.
+## Other adaptations
 
-**Planned handling:** Open design question — see
-[Design decisions](#design-decisions-pending) below.
+- **`FT.INFO`**: `ft_info(conn, index)` in `aredis_om/model/resp3_shim.py`
+  issues the command directly and shape-sniffs the reply, because Valkey
+  returns flat pairs on both protocols. It also converts Valkey's flat
+  per-attribute lists (with `FLAG 0/1` pairs and nested vector `index` /
+  `algorithm` blobs) into Redis 8's attribute maps, so redis-py's parser and
+  redisvl's schema checks see identical input on both engines.
+- **Cursor totals**: valkey-search reports the first chunk's row count in
+  cursor replies, not the total number of matching rows. When the reported
+  value cannot be a global total, `iter_cursor()` issues one
+  `FT.SEARCH ... LIMIT 0 0` to count matches. On Redis this extra query is
+  skipped (the server already reports the global total).
+- **`JsonModel.all_pks()`**: Valkey's `SCAN` rejects the `JSON` type name
+  (`ERR unknown type name 'JSON'`; its type is `ReJSON-RL`). The type-name
+  fallback chain ignores a rejected name instead of aborting the scan.
+- **`FT.DROPINDEX ... DD`**: not accepted by valkey-search; the redisvl delete
+  shim retries without `DD` after clearing the index keys.
 
-### 3. `GEO` field type is not supported
+## Remaining server-side gaps
 
-`Coordinates`-typed fields emit `GEO` in the schema:
+These are valkey-search limitations, not client bugs. No client-side shim can
+paper over them; the suite skips the affected tests on Valkey via
+`valkey_unsupported(...)` in `tests/conftest.py`.
 
-```
-FT.CREATE idx ON HASH PREFIX 1 t: SCHEMA location GEO
-# => Invalid field type for field `location`: Unknown argument `GEO`
-```
-
-The [FT.CREATE docs](https://valkey.io/commands/ft.create/) list only four
-field types: `NUMERIC`, `TAG`, `TEXT`, `VECTOR`. `GEO` is absent.
-
-**Affected code:** The `elif typ is Coordinates:` branches in
-`HashModel.schema_for_type` and `JsonModel.schema_for_type`.
-
-**Planned handling:** Open design question — see
-[Design decisions](#design-decisions-pending) below.
-
-### 4. `FT.ALIASUPDATE` is not supported
-
-```
-FT.CREATE idx_src ON HASH PREFIX 1 t: SCHEMA name TAG    # OK
-FT.ALIASUPDATE idx_target idx_src
-# => ERR unknown command 'FT.ALIASUPDATE', with args beginning with: 'idx_target' 'idx_src'
-```
-
-The valkey-search [command list](https://github.com/valkey-io/valkey-search/blob/main/COMMANDS.md)
-is: `FT.CREATE`, `FT.DROPINDEX`, `FT.INFO`, `FT._LIST`, `FT.SEARCH`,
-`FT.AGGREGATE`. **No alias commands exist.** There is no equivalent of
-`FT.ALIASADD` / `FT.ALIASUPDATE` / `FT.ALIASDEL`.
-
-**Affected code:** The entire zero-downtime migration path
-(`MigrationAction.ALIAS_LINK`, `ALIAS_ADOPT`, `ALIAS_SWAP`) in
-`aredis_om/model/migrations/migrator.py`. The legacy DROP+CREATE path
-(`MigrationAction.CREATE` / `DROP`) works fine.
-
-**Planned handling:** Detect Valkey and skip alias-mode migrations, falling
-back to DROP+CREATE. See [Design decisions](#design-decisions-pending)
-below.
-
-### 5. `FT.AGGREGATE WITHCURSOR` is not supported
-
-```
-FT.AGGREGATE idx '@name:{alice}' WITHCURSOR COUNT 10
-# => Unexpected argument `WITHCURSOR`
-```
-
-Plain `FT.AGGREGATE` works (since valkey-search 1.1.0), but the `WITHCURSOR`
-clause documented by RediSearch is not in the [Valkey FT.AGGREGATE usage
-syntax](https://valkey.io/commands/ft.aggregate/).
-
-**Affected code:** `FindQuery.iter_cursor()` in
-`aredis_om/model/model.py`, which issues `FT.AGGREGATE ... WITHCURSOR` for
-cursor-based pagination. Non-cursor pagination (`FindQuery.execute()` with
-`limit` / `offset`) works because it uses plain `FT.SEARCH`.
-
-**Planned handling:** Raise a clear `QueryNotSupportedError` on Valkey when
-`iter_cursor()` is called, pointing users at offset-based pagination.
-
-### 6. Limited aggregation reducers
-
-The Valkey [FT.AGGREGATE reducer list](https://valkey.io/commands/ft.aggregate/)
-is a strict subset of RediSearch's:
-
-| Reducer | RediSearch | Valkey |
+| Gap | Server response | Notes |
 | --- | --- | --- |
-| `COUNT`, `COUNT_DISTINCT` | ✅ | ✅ |
-| `SUM`, `MIN`, `MAX`, `AVG`, `STDDEV` | ✅ | ✅ |
-| `QUANTILE`, `TOLIST`, `FIRST_VALUE`, `RANDOM_SAMPLE`, `COUNT_DISTINCTISH` | ✅ | ❌ |
-| `matched_terms` (function) | ✅ | ❌ |
+| `GEO` field type (`Coordinates`) | `Invalid field type ... Unknown argument 'GEO'` | FT.CREATE only accepts NUMERIC/TAG/TEXT/VECTOR |
+| `FT.ALIASADD` / `FT.ALIASUPDATE` / `FT.ALIASDEL` | `unknown command 'FT.ALIASUPDATE'` | Zero-downtime (alias) migrations cannot run; use the legacy DROP+CREATE path |
+| `matched_terms()` APPLY function | `Function matched_terms is unknown` | `FindQuery` similarity helpers are unavailable |
+| `SUNIONCARD` / `SDIFFCARD` | `unknown command 'SUNIONCARD'` | `SetOps` cardinality helpers (Redis 8.10+) |
+| `FLOAT64` vector fields | `Unknown argument 'FLOAT64'` | valkey-search accepts FLOAT32/BFLOAT16/INT8 |
+| `FT.HYBRID` filter expressions | `Invalid filter expression` | Hybrid search without filter expressions works |
+| Multiple `VECTOR_RANGE` predicates | `Only a single VECTOR_RANGE predicate is supported per query` | `redisvl_multi_vector_search` relies on multiple ranges |
+| `SCORER TFIDF` on `FT.AGGREGATE` | `Unknown argument 'TFIDF'` | redisvl's semantic router uses it |
+| JSON TAG indexing of array fields | Field indexes with `num_terms: 0`; queries miss documents | [valkey-search #1575](https://github.com/valkey-io/valkey-search/issues/1575), fixed in a 1.3.x patch; JSON scalar TAGs and hash TAGs work |
+| >1000 indexes per server | `Maximum number of indexes reached (1000)` | Raise the cap for large deployments; full-suite runs that create a fresh index per test hit this and need a fresh server |
 
-Any user query (or internal code path) that uses one of the missing reducers
-will get an "unknown function" error from the server.
+## Detecting Valkey at runtime
 
-**Planned handling:** Document the supported subset. No automatic rewrite is
-possible since the missing reducers have no Valkey equivalent.
+Reply-shape adaptation is automatic, so application code rarely needs to
+branch on the server flavour. When it does, use the exported helpers:
 
-## What does NOT help
+```python
+from aredis_om import clear_valkey_cache, is_valkey, server_info
 
-These were tried and do **not** fix any of the limitations above, because the
-limitations are server-side:
+conn = get_redis_connection()
+if await is_valkey(conn):
+    info = await server_info(conn)  # INFO server fields, e.g. valkey_version
+    print(info["valkey_version"])
+```
 
-### Switching from `redis-py` to `valkey-py`
+`is_valkey()` reads `INFO server` and checks for `valkey_version` (Valkey
+masks `redis_version` as a Redis version, so that field cannot be used). The
+result is cached per client instance; `clear_valkey_cache()` resets it. In the
+sync package the same helpers are plain synchronous functions.
 
-`valkey-py` is the official Valkey client and is API-compatible with
-`redis-py`. We already have an opportunistic import shim in
-`aredis_om/async_redis.py` that prefers `valkey.asyncio` when installed.
-However:
+## Running the suite against Valkey
 
-- The dual TAG+TEXT, GEO, `FT.ALIASUPDATE`, and `WITHCURSOR` rejections come
-  from the **server**, not the client. No client library can work around
-  them.
-- `valkey-py`'s built-in `FT.INFO` parser (`dict(zip(it, it))`) handles the
-  flat-list RESP3 shape natively, but we already have a
-  `parse_ft_info_response()` shim in `aredis_om/model/resp3_shim.py` that
-  covers the same ground for `redis-py`.
-- Empirically, running the full test suite with `valkey-py` produced
-  *slightly worse* results than `redis-py` (more failures), because
-  `redis-py`'s RESP3 shims mask a few additional edge cases.
+```bash
+docker compose up -d
+export REDIS_OM_URL="redis://localhost:6381?decode_responses=True"
+uv run pytest tests/ tests_sync/
+```
 
-**Recommendation:** Keep `redis-py` as the primary client. `valkey-py`
-remains an opportunistic fallback for users who prefer it.
+Server-gap tests skip automatically (detection reads `INFO server` and looks
+for `valkey_version`; never detect Valkey from `redis_version`, which Valkey
+masks as `7.2.4`).
 
-### Setting `protocol=3` in the URL
+Verified tallies on valkey 9.2 / valkey-search 1.3.0:
 
-Valkey returns `FT.INFO` as a flat alternating list regardless of the
-negotiated RESP version. The `parse_ft_info_response()` shim in
-`aredis_om/model/resp3_shim.py` is required with either protocol. Setting
-`protocol=3` does not fix any of the limitations above.
+```
+tests       1650 passed, 548 skipped, 1 xfailed
+tests_sync  1619 passed, 565 skipped, 1 xfailed
+```
+
+(Redis 8.12.0 baseline for the same commit: `tests` 2077 passed, 121 skipped;
+`tests_sync` 2044 passed, 140 skipped.)
+
+## RedisVL notes
+
+- redisvl **0.32.0** works against Valkey through the shim. `SearchIndex` and
+  `AsyncSearchIndex` queries return redis-py `Result` objects as usual.
+- redisvl's `FT.DROPINDEX ... DD` teardown is adapted by the delete shim; no
+  redisvl configuration change is required.
+- redisvl features built on the unsupported server features above (multi
+  vector range, TFIDF routing, `FT.HYBRID` filters) remain unavailable on
+  Valkey.
 
 ## Docker image notes
 
-- **`valkey/valkey-bundle:alpine`** is the correct image. It bundles
-  valkey-search, valkey-json, valkey-bloom, valkey-ldap, and lua.
-- The `9-alpine` and `unstable` tags had corrupt CloudFront layers during
-  testing and failed to pull. Use `alpine`.
-- The equivalent Redis Stack image is `redis/redis-stack-server`. The bundle
-  is the Valkey-side analogue.
-
-## Design decisions (pending)
-
-These are the open questions that must be answered before implementing
-automatic Valkey-aware behaviour. Each has user-visible consequences.
-
-### A. `full_text_search=True` on Valkey
-
-The dual TAG+TEXT schema is rejected. We must pick one:
-
-- **Option 1: Emit `TEXT` only.** Preserves full-text `LIKE` queries. Loses
-  exact-match (`==`), `IN`, `NOT_IN`, and `CONTAINS` on that field, because
-  those compile to TAG queries. Breaks every test doing
-  `Member.find(Member.bio == "x")`.
-- **Option 2: Emit `TAG` only.** Preserves exact-match / `IN` / `NOT_IN`.
-  Loses full-text search. `LIKE` queries raise at compile time. Breaks every
-  test doing `Member.find(Member.bio % "x")`.
-- **Option 3: Detect at query time.** Emit both in the schema string, then
-  have the Migrator strip one based on server flavour before `FT.CREATE`.
-  Most flexible but most invasive.
-
-### B. `Coordinates` / `GEO` on Valkey
-
-- **Option 1: Raise `RedisModelError` at class creation.** Loud, fails fast,
-  but prevents the model from being defined at all on Valkey.
-- **Option 2: Skip indexing the field with a warning.** The field still
-  stores and round-trips; it just isn't queryable. Quieter, but users may
-  not notice the silent degradation.
-
-### C. `FT.SEARCH '*'` rejection (the big one)
-
-This affects every `Model.find()` with no filter arguments. Options:
-
-- **Option 1: Document as unsupported.** Users must always pass a filter on
-  Valkey. Simplest, but breaks a lot of existing code and tests.
-- **Option 2: Auto-inject a hidden indexed field.** Add a synthetic
-  `NUMERIC` field to every model and rewrite `*` → `@__synthetic:[-inf
-  +inf]`. Works transparently but adds schema bloat.
-- **Option 3: Detect Valkey and raise a clear error.** Tells the user
-  exactly why `find()` with no args doesn't work and what to do instead.
-
-### D. `FT.ALIASUPDATE` (zero-downtime migrations)
-
-- **Option 1: Fall back to DROP+CREATE.** Detect Valkey and ignore
-  `Meta.zero_downtime_migrations = True`, using the legacy migration path
-  instead. Loses the zero-downtime guarantee but keeps migrations working.
-- **Option 2: Raise.** Refuse to run alias-mode migrations on Valkey.
-
-### E. `FT.AGGREGATE WITHCURSOR` (cursor pagination)
-
-- **Option 1: Raise `QueryNotSupportedError`.** Clear error pointing at
-  offset-based pagination.
-- **Option 2: Fall back to offset pagination.** Transparently use
-  `FT.SEARCH` with `LIMIT` instead of cursor. Loses the streaming
-  efficiency but keeps the API working.
-
-## Detection strategy
-
-To make any of the conditional behaviour above work, pyredis-om needs to
-know at runtime whether it is talking to Valkey. The schema-generation path
-runs at class definition time (no connection available), so detection must
-happen either:
-
-1. **In the Migrator** (async, has a connection) — transform the schema
-   string before `FT.CREATE`, and skip alias actions. This is the
-   recommended path because it's where the connection is available.
-2. **Via an environment variable** (e.g. `REDIS_OM_SEARCH_BACKEND=valkey`) —
-   for users who want to pin behaviour at import time.
-
-Detection via `MODULE LIST` is reliable: the search module's `path` field is
-`/usr/lib/valkey/libsearch.so` on Valkey vs. the Redis Stack path on Redis.
-The version (`66048` = 1.2.0) is also a strong signal.
-
-## Verification commands
-
-Every claim on this page can be reproduced with these one-liners against a
-running `valkey/valkey-bundle:alpine` container:
-
-```bash
-# 1. Dual TAG+TEXT
-valkey-cli FT.CREATE t1 ON HASH PREFIX 1 k: SCHEMA bio TAG SEPARATOR \| bio AS bio_fts TEXT
-# => Duplicate field in schema - bio
-
-# 2. GEO
-valkey-cli FT.CREATE t2 ON HASH PREFIX 1 k: SCHEMA loc GEO
-# => Invalid field type for field `loc`: Unknown argument `GEO`
-
-# 3. FT.ALIASUPDATE
-valkey-cli FT.CREATE t3 ON HASH PREFIX 1 k: SCHEMA name TAG
-valkey-cli FT.ALIASUPDATE t3_alias t3
-# => ERR unknown command 'FT.ALIASUPDATE'
-
-# 4. FT.SEARCH '*'
-valkey-cli HSET k:1 name alice age 30
-valkey-cli FT.CREATE t4 ON HASH PREFIX 1 k: SCHEMA name TAG age NUMERIC
-valkey-cli FT.SEARCH t4 '*'
-# => Invalid query string syntax
-
-# 5. FT.AGGREGATE WITHCURSOR
-valkey-cli FT.AGGREGATE t4 '@name:{alice}' WITHCURSOR COUNT 10
-# => Unexpected argument `WITHCURSOR`
-
-# 6. matched_terms reducer
-valkey-cli FT.AGGREGATE t4 '@name:{alice}' APPLY matched_terms() AS mt
-# => (unknown function error)
-```
+- **`valkey/valkey-bundle:alpine`** is the correct image: it bundles
+  valkey-search, valkey-json, valkey-bloom, valkey-ldap, and lua. When the
+  bundle tag lags a server release (e.g. valkey 9.2.1), build it locally:
+  `FROM valkey/valkey:<version>-alpine`, `apk add libstdc++`, then copy
+  `bundle-docker-entrypoint.sh` and `/usr/lib/valkey/*.so` from the bundle
+  image.
+- `valkey/valkey:9-alpine` works for HashModel CRUD without search/JSON.
 
 ## Related
 
-- [Pending Features (RedisVL)](/pending_features) — note that the existing
-  Valkey section there overstates compatibility; this page is the
-  authoritative reference.
-- [Migrations](/migrations) — the DROP+CREATE vs. alias-mode paths.
-- [Queries and Vector Search](/queries) — `find()`, KNN, pagination,
-  cursors.
-- [Geospatial Queries](/geo_queries) — `Coordinates`, `GeoFilter` (will need
-  Valkey notes once a decision is made).
-- [Protocol Selection](/protocol) — RESP2/RESP3 notes; Valkey's `FT.INFO`
-  shape is protocol-independent.
+- [Pending Features (RedisVL)](/pending_features) — feature coverage.
+- [Migrations](/migrations) — DROP+CREATE vs. alias-mode paths.
+- [Queries and Vector Search](/queries) — `find()`, KNN, pagination, cursors.
+- [Protocol Selection](/protocol) — RESP2/RESP3 notes.

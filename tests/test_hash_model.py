@@ -26,7 +26,7 @@ from aredis_om import (
 from tests._compat import ValidationError
 from tests._sync_redis import has_redisearch
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 if not has_redisearch():
     pytestmark = pytest.mark.skip
@@ -1121,6 +1121,7 @@ async def test_literals(key_prefix):
     assert rematerialized.pk == item.pk
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_can_search_on_coordinates(key_prefix, redis):
     class Location(HashModel, index=True):
@@ -1149,6 +1150,7 @@ async def test_can_search_on_coordinates(key_prefix, redis):
     assert rematerialized.coordinates.longitude == longitude
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_does_not_return_coordinates_if_outside_radius(key_prefix, redis):
     class Location(HashModel, index=True):
@@ -1174,6 +1176,7 @@ async def test_does_not_return_coordinates_if_outside_radius(key_prefix, redis):
         ).first()
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_does_not_return_coordinates_if_location_is_none(key_prefix, redis):
     class Location(HashModel, index=True):
@@ -1196,6 +1199,7 @@ async def test_does_not_return_coordinates_if_location_is_none(key_prefix, redis
         ).first()
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_can_search_on_multiple_fields_with_geo_filter(key_prefix, redis):
     class Location(HashModel, index=True):

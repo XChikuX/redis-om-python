@@ -25,7 +25,7 @@ from aredis_om.model.query_resolver import Not
 from tests._sync_redis import has_redis_json as sync_has_redis_json
 from tests._sync_redis import has_redisearch as sync_has_redisearch
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 HAS_REDIS_JSON = sync_has_redis_json()
 HAS_REDISEARCH = sync_has_redisearch()
@@ -235,6 +235,8 @@ async def test_cluster_create_index_targets_one_random_node(monkeypatch):
 
         async def execute_command(self, *args, **kwargs):
             calls.append((args, kwargs))
+            if args and str(args[0]).upper() == "FT.INFO":
+                raise migrator_module.redis.ResponseError("missing index")
             return "OK"
 
         async def set(self, key, value):
@@ -251,6 +253,7 @@ async def test_cluster_create_index_targets_one_random_node(monkeypatch):
     )
 
     assert calls == [
+        (("FT.INFO", "test-index"), {}),
         (
             (
                 "ft.create",
@@ -265,13 +268,14 @@ async def test_cluster_create_index_targets_one_random_node(monkeypatch):
                 "TAG",
             ),
             {"target_nodes": migrator_module.redis.RedisCluster.RANDOM},
-        )
+        ),
     ]
     assert writes == [("test-index:hash", "schema-hash")]
 
 
 @pytest.mark.skipif(not HAS_REDISEARCH, reason="requires RediSearch")
 @pytest.mark.xdist_group(name="migrator")
+@valkey_unsupported("the matched_terms() APPLY function")
 @py_test_mark_asyncio
 async def test_aggregate_ct_handles_decode_response_strings(key_prefix, redis):
     class BaseJsonModel(JsonModel, abc.ABC):
@@ -308,7 +312,19 @@ async def test_find_query_warns_about_indexing_failures(monkeypatch, caplog):
         def ft(self, _index_name):
             return FakeIndex()
 
-        async def execute_command(self, *_args):
+        async def execute_command(self, *args):
+            if args and str(args[0]).upper() == "FT.INFO":
+                return [
+                    "hash_indexing_failures",
+                    2,
+                    "Index Errors",
+                    [
+                        "last indexing error",
+                        "Invalid numeric value",
+                        "last indexing error key",
+                        "Product:broken",
+                    ],
+                ]
             return [0]
 
     fake_connection = FakeConnection()

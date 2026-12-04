@@ -26,6 +26,8 @@ from aredis_om import EmbeddedJsonModel, Field, JsonModel, Migrator
 from aredis_om.model.model import model_registry
 from aredis_om.model.resp3_shim import ft_info
 
+from .conftest import py_test_mark_asyncio, valkey_unsupported
+
 
 # These tests deliberately exercise races that only surface under
 # parallel pytest-xdist workers. They will fail intermittently when run
@@ -191,6 +193,8 @@ async def test_full_text_search_after_save():
     assert any(u.fname == "FullTextUser" for u in results)
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
+@py_test_mark_asyncio
 async def test_tag_in_query_after_save():
     """TAG-list ``IN`` query must see the saved document."""
     user = _make_user(

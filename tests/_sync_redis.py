@@ -36,6 +36,21 @@ def has_redis_json():
     return has_command("json.set", os.environ.get("REDIS_OM_URL"))
 
 
+@lru_cache(maxsize=4)
+def is_valkey_server(url=None) -> bool:
+    """True when the suite's server is Valkey (detected via ``INFO server``)."""
+    url = url or os.environ.get("REDIS_OM_URL")
+    try:
+        conn = get_sync_redis_connection(url)
+        try:
+            info = conn.info("server")
+        finally:
+            conn.close()
+    except Exception:
+        return False
+    return "valkey_version" in info
+
+
 def has_redisearch():
     if has_redis_json():
         return True

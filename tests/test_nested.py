@@ -35,10 +35,12 @@ from aredis_om import (
 )
 from tests._sync_redis import has_redis_json
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 if not has_redis_json():
     pytestmark = pytest.mark.skip
+else:
+    pytestmark = valkey_unsupported("GEO fields")
 
 today = datetime.date.today()
 

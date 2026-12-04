@@ -2975,14 +2975,39 @@ class FindQuery:
             and not isinstance(raw_result[0], (int, str, bytes))
         ):
             total_payload = raw_result[0]
+        total = FindQueryCursor._aggregate_total(total_payload, protocol=protocol)
+        if cursor_id != 0 and total <= len(aggregate_result):
+            # valkey-search reports the first chunk's row count as the
+            # aggregate total; query the match count separately when the
+            # server-reported value cannot be a global total.
+            total = await self._count_matches(index_name)
         return FindQueryCursor(
             model=self.model,
             index_name=index_name,
             cursor_id=cursor_id,
             count=count,
             results=results,
-            total=FindQueryCursor._aggregate_total(total_payload, protocol=protocol),
+            total=total,
         )
+
+    async def _count_matches(self, index_name: str) -> int:
+        args: List[Union[str, bytes]] = [
+            "FT.SEARCH",
+            index_name,
+            self.query,
+            "LIMIT",
+            "0",
+            "0",
+        ]
+        if self.query_params:
+            args += ["PARAMS", str(len(self.query_params))] + self.query_params
+        if self.knn:
+            args += ["DIALECT", "2"]
+        raw = await self.model.db().execute_command(*args)
+        total, _ = split_search_response(
+            raw, protocol=protocol_version(self.model.db()), command="search"
+        )
+        return total
 
     async def all(self, batch_size=DEFAULT_PAGE_SIZE):
         if batch_size != self.page_size:

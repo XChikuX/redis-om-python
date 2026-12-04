@@ -1,15 +1,14 @@
-"""Valkey server detection and the reply-shape shims it needs.
+"""Runtime detection of the Valkey server flavour.
 
-Valkey Search answers ``FT.SEARCH`` and ``FT.INFO`` with the *RESP2* wire
-shapes even on a RESP3 connection, while Redis 8 answers with RESP3 maps.
-redis-py picks its reply parser from the *client* option (``protocol``), not
-from the server's actual answer, so a default redis-py >= 8 connection
-negotiates RESP3 and then feeds Valkey's flat list to the RESP3 map parser
-(``AttributeError: 'list' object has no attribute 'items'``).
+pyredis-om adapts Valkey's reply shapes automatically, so applications do
+not need to branch on the server flavour for normal use. These helpers are
+for code that wants to know *which* server it is talking to — feature
+detection, diagnostics, or choosing between engine-specific behaviour.
 
-Pinning such a connection to ``protocol=2`` makes redis-py use the RESP2
-parsers, which match what Valkey actually sends.  Redis itself keeps its
-default protocol: only Valkey is detected and downgraded.
+Detection reads ``INFO server`` and looks for the ``valkey_version`` field,
+which Valkey exposes and Redis does not. Never detect Valkey from
+``redis_version``: Valkey masks it as a Redis version. Results are cached
+per client instance; :func:`clear_valkey_cache` resets the cache.
 """
 
 from __future__ import annotations
@@ -80,7 +79,10 @@ async def is_valkey(conn: Any) -> bool:
     field, which Valkey exposes and Redis does not.  The result is cached
     per client.
     """
-    cached = _valkey_cache.get(conn, _NOT_PROBED)
+    try:
+        cached = _valkey_cache.get(conn, _NOT_PROBED)
+    except TypeError:  # pragma: no cover - unhashable/unweakref-able client
+        cached = _NOT_PROBED
     if cached is not _NOT_PROBED:
         return bool(cached)
     info = await server_info(conn)

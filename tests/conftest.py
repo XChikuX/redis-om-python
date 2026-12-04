@@ -90,6 +90,15 @@ def py_test_mark_asyncio(f):
     return pytest.mark.asyncio(f)
 
 
+def valkey_unsupported(feature: str):
+    """Skip a test on Valkey: valkey-search does not support *feature*."""
+    from ._sync_redis import is_valkey_server
+
+    return pytest.mark.skipif(
+        is_valkey_server(), reason=f"valkey-search does not support {feature}"
+    )
+
+
 # NOTE: We intentionally do NOT define a custom event_loop fixture.
 # pytest-asyncio >= 0.21 handles event loop lifecycle automatically,
 # and a custom fixture triggers "unclosed event loop" deprecation warnings.

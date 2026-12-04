@@ -22,7 +22,12 @@ from aredis_om import Field, HashModel, JsonModel
 from aredis_om.connections import get_redis_connection
 from tests._sync_redis import has_redisearch as sync_has_redisearch
 
-from .conftest import py_test_mark_asyncio, redis_host_port, skip_redis_py_lt_8
+from .conftest import (
+    py_test_mark_asyncio,
+    redis_host_port,
+    skip_redis_py_lt_8,
+    valkey_unsupported,
+)
 
 HAS_REDISEARCH = sync_has_redisearch()
 
@@ -294,6 +299,10 @@ class TestLiveRespParity:
     * ``Redis(host=..., decode_responses=False)`` (positional/kwarg) ->
       bytes keys (this is what the user's bug report shows in the traceback).
     """
+
+    pytestmark = valkey_unsupported(
+        "RESP3 map replies (it answers FT.SEARCH with RESP2 shapes)"
+    )
 
     async def _setup_index(self, db, idx: str) -> None:
         try:

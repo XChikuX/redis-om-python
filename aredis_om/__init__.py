@@ -74,6 +74,7 @@ from .model.set_ttl import SetMemberTTL, has_set_member_ttl
 from .model.sorted_set import SortedSetOps, has_aggregate_count, has_zmove
 from .model.stream import RedisStream, StreamEntry
 from .model.types import Coordinates, GeoFilter
+from .model.valkey import clear_valkey_cache, is_valkey, server_info
 from .model.vector_set import VectorSet, has_vector_sets
 from .observability import (
     ObservabilityConfig,

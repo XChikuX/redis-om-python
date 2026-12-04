@@ -7,7 +7,7 @@ import pytest
 from aredis_om import Field, HashModel, JsonModel, Migrator
 from tests._sync_redis import has_redis_json, has_redisearch
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 HAS_REDISEARCH = has_redisearch()
 HAS_REDIS_JSON = has_redis_json()
@@ -25,6 +25,9 @@ def test_separator_default_value():
     assert field.separator == "|"
 
 
+@valkey_unsupported(
+    "more than 1000 indexes (full-suite runs hit the valkey-search cap)"
+)
 @pytest.mark.skipif(not HAS_REDISEARCH, reason="requires RediSearch")
 @py_test_mark_asyncio
 async def test_separator_in_hash_schema_and_query(key_prefix, redis):

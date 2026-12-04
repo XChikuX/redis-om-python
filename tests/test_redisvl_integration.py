@@ -44,7 +44,7 @@ from aredis_om.model.resp3_shim import ft_info
 from aredis_om.util import ASYNC_MODE
 
 from ._sync_redis import has_redis_json
-from .conftest import REDIS_PY_LT_8, py_test_mark_asyncio, redis_url
+from .conftest import REDIS_PY_LT_8, py_test_mark_asyncio, redis_url, valkey_unsupported
 
 if not has_redis_json():
     pytestmark = pytest.mark.skip
@@ -402,6 +402,7 @@ class TestToRedisvlSchemaFieldMapping:
         assert attrs.epsilon == 0.05
         assert attrs.initial_cap == 1000
 
+    @valkey_unsupported("GEO fields")
     @py_test_mark_asyncio
     async def test_hnsw_attrs_reach_the_server(self, json_field_mapping_model, redis):
         """End to end: the converted schema's FT.CREATE must be accepted by
@@ -581,6 +582,7 @@ class TestResp3ReplyShapeMatrix:
         # Same flavour (async in / async out).
         assert type(adapted) is type(conn)
 
+    @valkey_unsupported("FT.HYBRID filter expressions")
     @py_test_mark_asyncio
     async def test_hybrid_search_native_resp3(self, key_prefix, redis):
         if not await _has_ft_hybrid(redis):
@@ -748,6 +750,7 @@ class TestLazyImport:
 
 
 class TestVectorRoundTrip:
+    @valkey_unsupported("FLOAT64 vector fields")
     @py_test_mark_asyncio
     async def test_hash_model_float64_stored_as_raw_blob(
         self, hash_vector_model, redis_bytes
@@ -826,6 +829,7 @@ class TestRedisvlAgainstOmCreatedIndex:
             total = len(getattr(result, "docs", []))
         assert total >= 1
 
+    @valkey_unsupported("FT.HYBRID filter expressions")
     @py_test_mark_asyncio
     async def test_hybrid_search_end_to_end(self, json_document_model, redis):
         if not await _has_ft_hybrid(redis):

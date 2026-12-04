@@ -11,8 +11,9 @@ import pytest
 
 from aredis_om import get_redis_connection
 from aredis_om.model.set_ops import SetOps, has_saddex
+from aredis_om.model.set_ttl import SetMemberTTL
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 
 @pytest.fixture
@@ -26,6 +27,8 @@ def ops(db):
 
 
 class TestSunionCard:
+    pytestmark = valkey_unsupported("SUNIONCARD")
+
     @py_test_mark_asyncio
     async def test_basic(self, ops, db, key_prefix):
         a, b = f"{key_prefix}:a", f"{key_prefix}:b"
@@ -53,6 +56,8 @@ class TestSunionCard:
 
 
 class TestSdiffCard:
+    pytestmark = valkey_unsupported("SDIFFCARD")
+
     @py_test_mark_asyncio
     async def test_basic(self, ops, db, key_prefix):
         a, b = f"{key_prefix}:da", f"{key_prefix}:db"
@@ -98,7 +103,7 @@ class TestSaddex:
         await db.delete(key)
         assert await ops.saddex(key, "alice", "bob", ex=120) is True
         assert await db.scard(key) == 2
-        assert await db.ttl(key) > 0
+        assert await SetMemberTTL(db).ttl(key, "alice", "bob") == [120, 120]
 
     @py_test_mark_asyncio
     async def test_mnx_only_new_members(self, ops, db, key_prefix):
@@ -107,11 +112,12 @@ class TestSaddex:
         key = f"{key_prefix}:mnx"
         await db.delete(key)
         await db.sadd(key, "existing")
-        # MNX: existing member is not re-added.
-        assert await ops.saddex(key, "existing", "new", condition="MNX") is True
-        assert await db.scard(key) == 2
-        # All members exist now → MNX changes nothing.
+        # MNX is a group condition: one existing member fails the whole add.
         assert await ops.saddex(key, "existing", "new", condition="MNX") is False
+        assert await db.scard(key) == 1
+        # Only new members → the condition holds.
+        assert await ops.saddex(key, "new", condition="MNX") is True
+        assert await db.scard(key) == 2
 
     @py_test_mark_asyncio
     async def test_mxx_readd_renews(self, ops, db, key_prefix):
@@ -123,7 +129,7 @@ class TestSaddex:
         assert await ops.saddex(key, "a", condition="MXX", ex=60) is False
         await db.sadd(key, "a")
         assert await ops.saddex(key, "a", condition="MXX", ex=60) is True
-        assert await db.ttl(key) > 0
+        assert await SetMemberTTL(db).ttl(key, "a") == [60]
 
     @py_test_mark_asyncio
     async def test_keepttl(self, ops, db, key_prefix):
@@ -132,8 +138,9 @@ class TestSaddex:
         key = f"{key_prefix}:kttl"
         await db.delete(key)
         assert await ops.saddex(key, "a", ex=120) is True
-        assert await ops.saddex(key, "a", keepttl=True) is True
-        assert await db.ttl(key) > 0
+        # KEEPTTL on an unchanged member is a no-op (returns 0 in 8.12 final).
+        assert await ops.saddex(key, "a", keepttl=True) is False
+        assert await SetMemberTTL(db).ttl(key, "a") == [120]
 
     @py_test_mark_asyncio
     async def test_pxat_expiry_in_past_removes_member(self, ops, db, key_prefix):

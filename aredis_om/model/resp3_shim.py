@@ -229,6 +229,99 @@ def resp2_aggregate_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
     return {"total_results": total, "results": results}
 
 
+_INFO_ATTRIBUTE_FLAGS = {
+    "SORTABLE": "SORTABLE",
+    "UNF": "UNF",
+    "NOSTEM": "NOSTEM",
+    "NO_STEM": "NOSTEM",
+    "CASESENSITIVE": "CASESENSITIVE",
+    "INDEXMISSING": "INDEXMISSING",
+    "INDEXEMPTY": "INDEXEMPTY",
+    "NOINDEX": "NOINDEX",
+    "WITHSUFFIXTRIE": "WITHSUFFIXTRIE",
+    "WITH_SUFFIX_TRIE": "WITHSUFFIXTRIE",
+    "NOFREQS": "NOFREQS",
+}
+
+_INFO_ATTRIBUTE_PAIR_KEYS = ("identifier", "attribute", "type")
+_INFO_ATTRIBUTE_DROPPED_KEYS = frozenset({"user_indexed_memory", "size"})
+
+_VECTOR_INDEX_KEYS = {
+    "capacity": None,
+    "dimensions": "dim",
+    "distance_metric": "distance_metric",
+    "size": None,
+    "data_type": "data_type",
+}
+
+_VECTOR_ALGORITHM_KEYS = {
+    "name": "algorithm",
+    "m": "M",
+    "ef_construction": "ef_construction",
+    "ef_runtime": "ef_runtime",
+}
+
+
+def _pairs_to_dict(items: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for i in range(0, len(items) - 1, 2):
+        out[_decode_text(items[i])] = items[i + 1]
+    return out
+
+
+def _vector_attr_to_resp3(attr: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    index = attr.pop("index", None)
+    if isinstance(index, (list, tuple)):
+        source = _pairs_to_dict(index)
+        for key, target in _VECTOR_INDEX_KEYS.items():
+            if target and key in source:
+                out[target] = source[key]
+    algorithm = attr.pop("algorithm", None)
+    if isinstance(algorithm, (list, tuple)):
+        source = _pairs_to_dict(algorithm)
+        for key, target in _VECTOR_ALGORITHM_KEYS.items():
+            if key in source:
+                out[target] = source[key]
+    out.update(attr)
+    return out
+
+
+def _info_attribute_to_resp3(attr: Any) -> Any:
+    """Turn a flat-pair attribute list into the Redis 8 RESP3 attribute map."""
+    if not isinstance(attr, (list, tuple)):
+        return attr
+    pairs: Dict[str, Any] = {}
+    flags: List[str] = []
+    i = 0
+    while i < len(attr):
+        key = _decode_text(attr[i])
+        canonical_flag = _INFO_ATTRIBUTE_FLAGS.get(key)
+        if canonical_flag is not None:
+            nxt = attr[i + 1] if i + 1 < len(attr) else None
+            if nxt in ("0", 0):
+                i += 2
+                continue
+            flags.append(canonical_flag)
+            i += 2 if nxt in ("1", 1) else 1
+            continue
+        if key in _INFO_ATTRIBUTE_DROPPED_KEYS:
+            i += 2
+            continue
+        if i + 1 < len(attr):
+            pairs[key] = attr[i + 1]
+        i += 2
+    if _decode_text(pairs.get("type", "")) == "VECTOR":
+        pairs = _vector_attr_to_resp3(pairs)
+    ordered: Dict[str, Any] = {}
+    for key in _INFO_ATTRIBUTE_PAIR_KEYS:
+        if key in pairs:
+            ordered[key] = pairs.pop(key)
+    ordered.update(pairs)
+    ordered["flags"] = flags
+    return ordered
+
+
 def resp2_info_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
     """Convert a RESP2 ``FT.INFO`` reply into the RESP3 map shape.
 
@@ -236,7 +329,11 @@ def resp2_info_to_resp3(raw: Any) -> Optional[Dict[str, Any]]:
     """
     if not isinstance(raw, (list, tuple)):
         return None
-    return {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+    info = {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+    attributes = info.get("attributes")
+    if isinstance(attributes, (list, tuple)):
+        info["attributes"] = [_info_attribute_to_resp3(a) for a in attributes]
+    return info
 
 
 def split_search_response(
@@ -365,10 +462,17 @@ def parse_ft_info_response(raw: Any) -> Dict[str, Any]:
     shape of the reply decides how it is parsed.
     """
     if isinstance(raw, dict):
-        return {_decode_text(key): value for key, value in raw.items()}
-    if not isinstance(raw, (list, tuple)):
+        info = {_decode_text(key): value for key, value in raw.items()}
+    elif isinstance(raw, (list, tuple)):
+        info = {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+    else:
         return {}
-    return {_decode_text(key): value for key, value in zip(raw[0::2], raw[1::2])}
+    errors = info.get("Index Errors")
+    if isinstance(errors, (list, tuple)):
+        info["Index Errors"] = {
+            _decode_text(key): value for key, value in zip(errors[0::2], errors[1::2])
+        }
+    return info
 
 
 async def ft_info(conn: Any, index_name: Any) -> Dict[str, Any]:

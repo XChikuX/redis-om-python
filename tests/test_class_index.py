@@ -34,7 +34,7 @@ from aredis_om.model.model import CLASS_INDEX_WARN_THRESHOLD
 from tests._compat import ValidationError
 from tests._sync_redis import has_redis_json
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 if not has_redis_json():
     pytest.skip("RedisJSON module is required", allow_module_level=True)
@@ -729,6 +729,7 @@ async def test_numeric_types_use_numeric_index(key_prefix, redis):
 # ---------------------------------------------------------------------------
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
 @py_test_mark_asyncio
 async def test_list_of_embedded_with_class_index(key_prefix, redis):
     """``List[EmbeddedModel]`` where Embedded has ``index=True`` indexes
@@ -890,6 +891,7 @@ async def test_list_annotated_with_fts_and_field_index(key_prefix, redis):
     assert results[0].pk == d.pk
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
 @py_test_mark_asyncio
 async def test_list_annotated_with_fts_and_class_index(key_prefix, redis):
     """Same field pattern but with class-level ``index=True``: FTS still

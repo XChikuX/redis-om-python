@@ -25,7 +25,7 @@ from aredis_om.ai import (
     rerank_results,
 )
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 
 DIMENSIONS = 8
@@ -293,6 +293,7 @@ async def test_message_history_namespace_collision(emb_model):
 # --- U5: semantic router ----------------------------------------------------
 
 
+@valkey_unsupported("the TFIDF SCORER")
 @py_test_mark_asyncio
 async def test_router_routes_statement(emb_model, key_prefix):
     from redisvl.extensions.router import Route

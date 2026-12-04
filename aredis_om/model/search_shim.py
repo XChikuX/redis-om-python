@@ -16,6 +16,7 @@ Redis 8's RESP3 maps are passed through untouched.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Type
 
 import redis.commands.search as _redis_search
@@ -41,6 +42,7 @@ _AsyncSearchBase: Type[Any] = getattr(
 __all__ = [
     "AsyncShapeAwareSearch",
     "ShapeAwareSearch",
+    "ensure_redisvl_shims",
     "shape_aware_client",
 ]
 
@@ -121,3 +123,109 @@ def shape_aware_client(client: Any) -> Any:
     except Exception:  # pragma: no cover - exotic clients are passed through
         return client
     return client
+
+
+def ensure_redisvl_shims() -> None:
+    """Install reply-shape shims inside redisvl's extension machinery.
+
+    - ``sync_to_async_redis``: SemanticCache, chat history and the router
+      derive their async client from the injected sync client. The derived
+      client is a fresh instance, so ``shape_aware_client`` on the injected
+      one does not reach it.
+    - ``SearchIndex.delete`` / ``AsyncSearchIndex.delete``: redisvl sends
+      ``FT.DROPINDEX <name> DD``; valkey-search rejects the ``DD`` flag.
+      Retry without it keeps index deletion working on both engines.
+
+    No-op when redisvl is not installed.
+    """
+    try:
+        from redisvl import index as _redisvl_index
+        from redisvl.redis.connection import RedisConnectionFactory
+    except Exception:
+        return
+    if not getattr(RedisConnectionFactory, "_om_twin_shim", False):
+        original = RedisConnectionFactory.__dict__["sync_to_async_redis"].__func__
+
+        def patched(cls, redis_client):  # type: ignore[no-untyped-def]
+            return shape_aware_client(original(redis_client))
+
+        RedisConnectionFactory.sync_to_async_redis = classmethod(  # type: ignore[method-assign]
+            patched
+        )
+        RedisConnectionFactory._om_twin_shim = True  # type: ignore[attr-defined]
+
+    for class_name in ("SearchIndex", "AsyncSearchIndex"):
+        cls = getattr(_redisvl_index, class_name, None)
+        if cls is not None:
+            _ensure_redisvl_delete_shim(cls)
+
+
+def _redisvl_delete_rejected_dd(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "dropindex" in message and (
+        "wrong number of arguments" in message or "unknown" in message
+    )
+
+
+def _ensure_redisvl_delete_shim(cls: Any) -> None:
+    if getattr(cls, "_om_delete_shim", False):
+        return
+    original = cls.delete
+    if inspect.iscoroutinefunction(original):
+
+        async def patched(self: Any, drop: bool = True) -> None:
+            try:
+                await original(self, drop=drop)
+            except Exception as exc:
+                await _redisvl_delete_fallback(self, drop, exc)
+
+    else:
+
+        def patched(self: Any, drop: bool = True) -> None:  # type: ignore[misc]
+            try:
+                original(self, drop=drop)
+            except Exception as exc:
+                _redisvl_delete_fallback_sync(self, drop, exc)
+
+    cls.delete = patched
+    cls._om_delete_shim = True
+
+
+async def _redisvl_delete_fallback(self: Any, drop: bool, exc: Exception) -> None:
+    if not _redisvl_delete_rejected_dd(exc):
+        raise exc
+    client = self._redis_client
+    if client is None:
+        getter = getattr(self, "_get_client", None)
+        if getter is not None:
+            client = getter()
+            if inspect.isawaitable(client):
+                client = await client
+    if client is None or hasattr(type(client), "get_default_node"):
+        raise exc
+    try:
+        if drop:
+            await self.clear()
+        await client.execute_command("FT.DROPINDEX", self.schema.index.name)
+    except Exception:
+        raise exc
+    self.invalidate_sql_schema_cache()
+
+
+def _redisvl_delete_fallback_sync(self: Any, drop: bool, exc: Exception) -> None:
+    if not _redisvl_delete_rejected_dd(exc):
+        raise exc
+    client = self._redis_client
+    if client is None:
+        getter = getattr(self, "_get_client", None)
+        if getter is not None:
+            client = getter()
+    if client is None or hasattr(type(client), "get_default_node"):
+        raise exc
+    try:
+        if drop:
+            self.clear()
+        client.execute_command("FT.DROPINDEX", self.schema.index.name)
+    except Exception:
+        raise exc
+    self.invalidate_sql_schema_cache()

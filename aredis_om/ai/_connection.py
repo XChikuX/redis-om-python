@@ -292,8 +292,9 @@ def sync_client_for_model(
             client = get_redis_connection()
         else:
             client = model_cls.db()
-    from aredis_om.model.search_shim import shape_aware_client
+    from aredis_om.model.search_shim import ensure_redisvl_shims, shape_aware_client
 
+    ensure_redisvl_shims()
     if not is_async_client(client):
         # Clients using native RESP3 reply shapes get a default-protocol
         # clone for redisvl; everything else is returned unchanged.

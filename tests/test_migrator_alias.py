@@ -35,6 +35,8 @@ from aredis_om.model.migrations.migrator import (
 from aredis_om.model.model import model_registry
 from aredis_om.model.resp3_shim import ft_info
 
+from .conftest import valkey_unsupported
+
 
 # These tests share fixed index names (``alias_person_test`` etc.)
 # and their fixtures drop each other's indexes. Under ``pytest -n auto``
@@ -44,6 +46,7 @@ from aredis_om.model.resp3_shim import ft_info
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.xdist_group(name="migrator"),
+    valkey_unsupported("FT.ALIAS* commands"),
 ]
 
 

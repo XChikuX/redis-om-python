@@ -377,43 +377,38 @@ transparent.
 ## Valkey Module Support
 
 [Valkey](https://valkey.io/) is the open-source Redis fork. pyredis-om runs
-against it today for `HashModel` CRUD and a subset of query features, but
-**Valkey is not a drop-in replacement for Redis Stack** — valkey-search has
-several intentional design differences from RediSearch that affect query
-behaviour.
+against it using the same Redis command surface: reply-shape differences are
+adapted by an internal shim, and the remaining gaps are server-side
+limitations of valkey-search.
 
-**What works:**
+**What works (verified against valkey 9.2 / valkey-search 1.3.0):**
 
 - **`valkey/valkey:9-alpine`** (no modules): `HashModel` CRUD, validation,
   pipelines.
 - **`valkey/valkey-bundle:alpine`** (with modules): `JsonModel` CRUD,
-  `FT.CREATE` with `NUMERIC`/`TAG`/`TEXT`/`VECTOR`, explicit-filter queries,
-  plain `FT.AGGREGATE`, KNN vector search.
-- The existing `has_redis_json()` and `has_redisearch()` checks work against
-  Valkey because the module commands (`JSON.SET`, `FT.SEARCH`) are identical.
-- The RESP3 `FT.INFO` shim handles Valkey's flat-list response shape.
+  `FT.CREATE` with `NUMERIC`/`TAG`/`TEXT`/`VECTOR` (including the dual
+  TAG+TEXT schema of `Field(full_text_search=True)`), filter queries,
+  match-all `find()`, `FT.AGGREGATE` including `WITHCURSOR`, KNN vector
+  search, drop/create migrations, and RedisVL indexes/queries.
+- A reply-shape shim converts valkey-search's RESP2-shaped `FT.SEARCH` /
+  `FT.AGGREGATE` / `FT.INFO` replies into the RESP3 maps redis-py expects.
+  It is a no-op on Redis 8 (maps pass through untouched).
+- `JsonModel.all_pks()` tolerates Valkey's SCAN rejecting the `JSON` type
+  name, and cursor pagination reports correct totals.
 
-**What does NOT work (empirically verified against valkey-search 1.2.0):**
+**What does NOT work (server-side gaps):**
 
-- `FT.SEARCH '*'` (match-all query) is rejected by design — see
-  [valkey-search #283](https://github.com/valkey-io/valkey-search/pull/283).
-  This breaks every `Model.find()` with no filter arguments.
-- Dual `TAG` + `TEXT` on the same source field (used by
-  `Field(index=True, full_text_search=True)`) is rejected as a duplicate.
-- `GEO` field type (used by `Coordinates`) is not supported.
-- `FT.ALIASUPDATE` and the entire zero-downtime migration path are not
-  supported.
-- `FT.AGGREGATE WITHCURSOR` (used by `FindQuery.iter_cursor()`) is not
-  supported.
-- Several aggregation reducers (`QUANTILE`, `TOLIST`, `matched_terms`,
-  `FIRST_VALUE`, `RANDOM_SAMPLE`, `COUNT_DISTINCTISH`) are not supported.
+- `GEO` field type (used by `Coordinates`).
+- `FT.ALIAS*` commands — the zero-downtime migration path cannot run; the
+  legacy DROP+CREATE migrator does.
+- `matched_terms()`, `SUNIONCARD`/`SDIFFCARD`, `FLOAT64` vector fields,
+  `FT.HYBRID` filter expressions, multiple `VECTOR_RANGE` predicates, and
+  the `TFIDF` scorer.
+- JSON TAG indexing of array fields
+  ([valkey-search #1575](https://github.com/valkey-io/valkey-search/issues/1575)).
 
-Switching to `valkey-py` does **not** fix any of these — they are
-server-side limitations.
-
-See [Upcoming Valkey Support](/upcoming_valkey) for the full empirically
-verified findings, reproduction commands, and the open design decisions for
-handling each gap.
+See [Valkey Support](/upcoming_valkey) for the full verified list, error
+messages, and how the suite skips these tests on Valkey.
 
 ## Related
 

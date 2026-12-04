@@ -31,7 +31,7 @@ from aredis_om.redisvl import (
     redisvl_sql_query,
 )
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 try:
     from redisvl.query import MultiVectorQuery, SQLQuery  # noqa: F401
@@ -156,6 +156,8 @@ async def doc_model(redis, key_prefix):
 
 
 class TestMultiVectorSearch:
+    pytestmark = valkey_unsupported("multiple VECTOR_RANGE predicates per query")
+
     @py_test_mark_asyncio
     async def test_mapping_vectors_returns_best_first(self, doc_model):
         rows = await redisvl_multi_vector_search(

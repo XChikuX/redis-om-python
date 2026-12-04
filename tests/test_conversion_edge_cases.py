@@ -45,7 +45,7 @@ from aredis_om.model.model import (
     get_model_fields,
 )
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 try:
     from tests._sync_redis import has_redis_json, has_redisearch
@@ -443,6 +443,7 @@ async def conversion_fixtures(key_prefix, redis):
 # ── 2.1 JsonModel — full conversion round-trips ──────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_model_full_conversion_roundtrip(conversion_fixtures):
@@ -525,6 +526,7 @@ async def test_json_model_full_conversion_roundtrip(conversion_fixtures):
     assert loaded.location.latitude == 20.0
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_model_optional_fields_none(conversion_fixtures):
@@ -564,6 +566,7 @@ async def test_json_model_optional_fields_none(conversion_fixtures):
     assert loaded.orders is None
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_model_empty_list_fields(conversion_fixtures):
@@ -600,6 +603,7 @@ async def test_json_model_empty_list_fields(conversion_fixtures):
     assert loaded.attachments == []
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_model_naive_datetime_utc_roundtrip(conversion_fixtures):
@@ -645,6 +649,7 @@ async def test_json_model_naive_datetime_utc_roundtrip(conversion_fixtures):
 # ── 2.2 JsonModel — get_value conversions ────────────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_get_value_datetime_path(conversion_fixtures):
@@ -701,6 +706,7 @@ async def test_json_get_value_datetime_path(conversion_fixtures):
 # ── 2.3 JsonModel — get_many conversions ─────────────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_get_many_with_conversions(conversion_fixtures):
@@ -770,6 +776,7 @@ async def test_json_get_many_with_conversions(conversion_fixtures):
 # ── 2.4 JsonModel — no-conversion fast path ────────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_simple_no_conversion_fields(conversion_fixtures):
@@ -788,6 +795,7 @@ async def test_json_simple_no_conversion_fields(conversion_fixtures):
 # ── 2.5 HashModel — datetime / bytes / empty-string ──────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_hash_model_datetime_and_bytes_roundtrip(conversion_fixtures):
@@ -812,6 +820,7 @@ async def test_hash_model_datetime_and_bytes_roundtrip(conversion_fixtures):
     assert loaded.data == b"\x00\x01\x02\xff"
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_hash_model_optional_empty_string_to_none(conversion_fixtures):
@@ -836,6 +845,7 @@ async def test_hash_model_optional_empty_string_to_none(conversion_fixtures):
     assert loaded.bio is None
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_hash_model_optional_with_value(conversion_fixtures):
@@ -860,6 +870,7 @@ async def test_hash_model_optional_with_value(conversion_fixtures):
     assert loaded.bio == "biography here"
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_hash_simple_no_conversion_fields(conversion_fixtures):
@@ -878,6 +889,7 @@ async def test_hash_simple_no_conversion_fields(conversion_fixtures):
 # ── 2.6 HashModel — get_many with conversions ──────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_hash_get_many_with_conversions(conversion_fixtures):
@@ -902,6 +914,7 @@ async def test_hash_get_many_with_conversions(conversion_fixtures):
 # ── 2.7 Pipeline save with conversions ─────────────────────────
 
 
+@valkey_unsupported("GEO fields")
 @needs_redis
 @py_test_mark_asyncio
 async def test_json_pipeline_save_with_conversions(conversion_fixtures):

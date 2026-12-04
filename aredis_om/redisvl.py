@@ -435,7 +435,9 @@ def get_redisvl_index(
         _strip_async_incompatible_pool_kwargs,
         is_async_client,
     )
-    from aredis_om.model.search_shim import shape_aware_client
+    from aredis_om.model.search_shim import ensure_redisvl_shims, shape_aware_client
+
+    ensure_redisvl_shims()
 
     if async_client:
         from redisvl.index import AsyncSearchIndex

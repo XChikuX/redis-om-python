@@ -176,7 +176,7 @@ class TestEndToEnd:
         key = f"{key_prefix}:room1"
         await db.delete(key)
         await db.sadd(key, "seat1", "seat2", "seat3")
-        await ttl.expire(key, 300, "seat1", "seat2", nx=True)
+        await ttl.expire(key, 300, "seat1", "seat2", condition="NX")
         # Customer releases seat2 explicitly.
         await ttl.persist(key, "seat2")
         ttls = await ttl.ttl(key, "seat1", "seat2", "seat3")

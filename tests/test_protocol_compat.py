@@ -14,7 +14,7 @@ from aredis_om import Field, HashModel, JsonModel, Migrator, get_redis_connectio
 from aredis_om.model.model import model_registry
 from aredis_om.model.resp3_shim import split_cursor_response, split_search_response
 
-from .conftest import py_test_mark_asyncio, skip_redis_py_lt_8
+from .conftest import py_test_mark_asyncio, skip_redis_py_lt_8, valkey_unsupported
 
 
 @pytest.fixture(autouse=True)
@@ -338,6 +338,8 @@ class TestCountParity:
 
 
 class TestAggregateCtParity:
+    pytestmark = valkey_unsupported("the matched_terms() APPLY function")
+
     @py_test_mark_asyncio
     async def test_aggregate_ct_resp2(self, key_prefix, resp2_redis):
         M = _make_json_model(key_prefix, resp2_redis, name="_Resp2JsonAgg")
@@ -484,6 +486,7 @@ class TestUnifiedResponsesJsonParity:
         for m in await M.find().all():
             await M.delete(m.pk)
 
+    @valkey_unsupported("the matched_terms() APPLY function")
     @py_test_mark_asyncio
     async def test_aggregate_ct_unified_resp3(
         self, key_prefix, legacy_false_resp3_redis

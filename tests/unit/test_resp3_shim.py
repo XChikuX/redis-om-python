@@ -16,6 +16,10 @@ from aredis_om.model.resp3_shim import (
     _decode_dict_keys,
     extract_key_from_row,
     is_resp3_search_response,
+    parse_ft_info_response,
+    resp2_aggregate_to_resp3,
+    resp2_info_to_resp3,
+    resp2_search_to_resp3,
     split_cursor_response,
     split_search_response,
 )
@@ -390,3 +394,215 @@ class TestExtractKeyFromRow:
 
     def test_empty_row_returns_none(self):
         assert extract_key_from_row([]) is None
+
+
+# ── resp2_search_to_resp3 ───────────────────────────────────────────────
+
+
+class TestResp2SearchToResp3:
+    def test_converts_flat_reply(self):
+        raw = [1, "doc:1", ["name", "Alice", "age", "30"]]
+        assert resp2_search_to_resp3(raw) == {
+            "total_results": 1,
+            "results": [
+                {"id": "doc:1", "extra_attributes": {"name": "Alice", "age": "30"}}
+            ],
+        }
+
+    def test_decodes_bytes_keys_and_total(self):
+        raw = [b"2", b"doc:1", [b"name", b"Alice"], b"doc:2", [b"name", b"Bob"]]
+        converted = resp2_search_to_resp3(raw)
+        assert converted["total_results"] == 2
+        assert converted["results"][0]["extra_attributes"] == {"name": b"Alice"}
+
+    def test_nocontent_entry_has_empty_extra_attributes(self):
+        raw = [1, "doc:1", None]
+        converted = resp2_search_to_resp3(raw)
+        assert converted["results"] == [{"id": "doc:1", "extra_attributes": {}}]
+
+    def test_empty_reply_returns_none(self):
+        assert resp2_search_to_resp3([]) is None
+
+    def test_non_list_returns_none(self):
+        assert resp2_search_to_resp3({"total_results": 0}) is None
+
+    def test_malformed_total_returns_none(self):
+        assert resp2_search_to_resp3(["not-a-number", "doc:1", []]) is None
+
+
+# ── resp2_aggregate_to_resp3 ────────────────────────────────────────────
+
+
+class TestResp2AggregateToResp3:
+    def test_converts_rows(self):
+        raw = [2, ["__key", "doc:1", "cnt", "3"], ["__key", "doc:2", "cnt", "4"]]
+        assert resp2_aggregate_to_resp3(raw) == {
+            "total_results": 2,
+            "results": [
+                {"extra_attributes": {"__key": "doc:1", "cnt": "3"}},
+                {"extra_attributes": {"__key": "doc:2", "cnt": "4"}},
+            ],
+        }
+
+    def test_passes_through_dict_rows(self):
+        row = {"extra_attributes": {"a": "1"}}
+        assert resp2_aggregate_to_resp3([1, row])["results"] == [row]
+
+    def test_empty_reply_returns_none(self):
+        assert resp2_aggregate_to_resp3([]) is None
+
+    def test_non_list_returns_none(self):
+        assert resp2_aggregate_to_resp3(None) is None
+
+
+# ── resp2_info_to_resp3 ─────────────────────────────────────────────────
+
+
+class TestResp2InfoToResp3:
+    def test_converts_top_level_pairs(self):
+        raw = ["index_name", "idx", "num_docs", 2]
+        assert resp2_info_to_resp3(raw) == {"index_name": "idx", "num_docs": 2}
+
+    def test_non_list_returns_none(self):
+        assert resp2_info_to_resp3({"index_name": "idx"}) is None
+
+    def test_converts_flat_attribute_lists_into_maps(self):
+        raw = [
+            "index_name",
+            "idx",
+            "attributes",
+            [
+                [
+                    "identifier",
+                    "name",
+                    "attribute",
+                    "name",
+                    "user_indexed_memory",
+                    0,
+                    "type",
+                    "TEXT",
+                    "WITH_SUFFIX_TRIE",
+                    "0",
+                    "NO_STEM",
+                    "1",
+                    "WEIGHT",
+                    "1",
+                    "SORTABLE",
+                    "1",
+                    "UNF",
+                    "0",
+                ]
+            ],
+        ]
+        attrs = resp2_info_to_resp3(raw)["attributes"][0]
+        assert attrs["identifier"] == "name"
+        assert attrs["attribute"] == "name"
+        assert attrs["type"] == "TEXT"
+        assert attrs["WEIGHT"] == "1"
+        assert attrs["flags"] == ["NOSTEM", "SORTABLE"]
+        assert "user_indexed_memory" not in attrs
+        assert list(attrs) == ["identifier", "attribute", "type", "WEIGHT", "flags"]
+
+    def test_tag_attribute_keeps_separator_and_flags(self):
+        raw = [
+            "attributes",
+            [
+                [
+                    "identifier",
+                    "tags",
+                    "attribute",
+                    "tags",
+                    "type",
+                    "TAG",
+                    "SEPARATOR",
+                    "|",
+                    "CASESENSITIVE",
+                    "0",
+                    "SORTABLE",
+                    "0",
+                ]
+            ],
+        ]
+        attrs = resp2_info_to_resp3(raw)["attributes"][0]
+        assert attrs["SEPARATOR"] == "|"
+        assert attrs["flags"] == []
+
+    def test_vector_attribute_flattens_nested_index_and_algorithm(self):
+        raw = [
+            "attributes",
+            [
+                [
+                    "identifier",
+                    "vec",
+                    "attribute",
+                    "vec",
+                    "type",
+                    "VECTOR",
+                    "index",
+                    [
+                        "capacity",
+                        10240,
+                        "dimensions",
+                        4,
+                        "distance_metric",
+                        "COSINE",
+                        "size",
+                        0,
+                        "data_type",
+                        "FLOAT32",
+                    ],
+                    "algorithm",
+                    [
+                        "name",
+                        "HNSW",
+                        "m",
+                        16,
+                        "ef_construction",
+                        200,
+                        "ef_runtime",
+                        10,
+                    ],
+                ]
+            ],
+        ]
+        attrs = resp2_info_to_resp3(raw)["attributes"][0]
+        assert attrs["dim"] == 4
+        assert attrs["distance_metric"] == "COSINE"
+        assert attrs["data_type"] == "FLOAT32"
+        assert attrs["algorithm"] == "HNSW"
+        assert attrs["M"] == 16
+        assert attrs["ef_construction"] == 200
+        assert attrs["ef_runtime"] == 10
+        assert "index" not in attrs
+
+
+# ── parse_ft_info_response ──────────────────────────────────────────────
+
+
+class TestParseFtInfoResponse:
+    def test_nested_index_errors_flat_list_is_parsed(self):
+        raw = [
+            "hash_indexing_failures",
+            2,
+            "Index Errors",
+            ["last indexing error", "bad value", "last indexing error key", "doc:1"],
+        ]
+        info = parse_ft_info_response(raw)
+        assert info["Index Errors"] == {
+            "last indexing error": "bad value",
+            "last indexing error key": "doc:1",
+        }
+
+    def test_dict_reply_passes_through(self):
+        raw = {"index_name": "idx", "Index Errors": {"a": "b"}}
+        assert parse_ft_info_response(raw)["Index Errors"] == {"a": "b"}
+
+    def test_non_mapping_returns_empty(self):
+        assert parse_ft_info_response(None) == {}
+
+    def test_malformed_total_returns_none(self):
+        assert resp2_aggregate_to_resp3(["nope", ["a", "1"]]) is None
+
+    def test_scalar_rows_are_skipped(self):
+        converted = resp2_aggregate_to_resp3([1, "garbage", ["a", "1"]])
+        assert converted["results"] == [{"extra_attributes": {"a": "1"}}]

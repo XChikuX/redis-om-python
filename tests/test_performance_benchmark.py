@@ -38,7 +38,7 @@ from aredis_om import (
     get_redis_connection,
 )
 from aredis_om.model.model import model_registry
-from tests._sync_redis import has_redis_json, has_redisearch
+from tests._sync_redis import has_redis_json, has_redisearch, is_valkey_server
 
 try:
     from redisvl.query import FilterQuery, HybridQuery, VectorQuery
@@ -51,10 +51,14 @@ except ImportError:  # pragma: no cover - dev extras always include redisvl
 else:
     HAS_REDISVL = True
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 if not has_redisearch() or not has_redis_json():
     pytestmark = pytest.mark.skip
+elif is_valkey_server():
+    pytestmark = valkey_unsupported(
+        "GEO fields in the shared benchmark models and FT.HYBRID filters"
+    )
 else:
     # Run all benchmark tests in the same xdist worker so BENCHMARK_RESULTS
     # (a module-level dict) is fully populated before test_zzz_print_benchmark_results.

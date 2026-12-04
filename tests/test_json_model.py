@@ -30,7 +30,7 @@ from aredis_om.model.model import SINGLE_VALUE_TAG_FIELD_SEPARATOR
 from tests._compat import EmailStr, PositiveInt, ValidationError
 from tests._sync_redis import has_redis_json
 
-from .conftest import py_test_mark_asyncio
+from .conftest import py_test_mark_asyncio, valkey_unsupported
 
 if not has_redis_json():
     pytestmark = pytest.mark.skip
@@ -1020,6 +1020,7 @@ async def test_list_field_limitations(m, redis):
     assert actual == [witch]
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
 @py_test_mark_asyncio
 async def test_string_list_field_allows_full_text_search(m):
     class AlchemicalWitch(m.BaseJsonModel):
@@ -1559,6 +1560,7 @@ async def test_literals(key_prefix):
     assert rematerialized.pk == item.pk
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_can_search_on_coordinates(key_prefix, redis):
     class Location(JsonModel, index=True):
@@ -1587,6 +1589,7 @@ async def test_can_search_on_coordinates(key_prefix, redis):
     assert rematerialized.coordinates.longitude == longitude
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_does_not_return_coordinates_if_outside_radius(key_prefix, redis):
     class Location(JsonModel, index=True):
@@ -1612,6 +1615,7 @@ async def test_does_not_return_coordinates_if_outside_radius(key_prefix, redis):
         ).first()
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_does_not_return_coordinates_if_location_is_none(key_prefix, redis):
     class Location(JsonModel, index=True):
@@ -1634,6 +1638,7 @@ async def test_does_not_return_coordinates_if_location_is_none(key_prefix, redis
         ).first()
 
 
+@valkey_unsupported("GEO fields")
 @py_test_mark_asyncio
 async def test_can_search_on_multiple_fields_with_geo_filter(key_prefix, redis):
     class Location(JsonModel, index=True):
@@ -1833,6 +1838,7 @@ async def test_pep604_optional_bytes_field(key_prefix, redis):
     assert none_retrieved.when is None
 
 
+@valkey_unsupported("TAG indexing of JSON array fields (valkey-search #1575)")
 @py_test_mark_asyncio
 async def test_list_of_embedded_json_model_indexed_string_fields(key_prefix, redis):
     """Regression for issues #244/#480: JsonModel with List[EmbeddedJsonModel].

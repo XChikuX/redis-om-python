@@ -28,7 +28,7 @@ Object mapping library for Redis built on Pydantic v2, utilizing Redis Search an
 * CI: `redis:8-alpine` (6379).
 
 
-* **RESP3 Shim:** `aredis_om/model/resp3_shim.py` normalizes RESP3 dicts from `FT.SEARCH`, `FT.AGGREGATE`, and `WITHCURSOR` to RESP2 flat-pair shapes. (Tested in `tests/test_protocol_compat.py`, `negotiation`, `resp3_shim`, `benchmark`).
+* **RESP3 Shim:** `aredis_om/model/resp3_shim.py` normalizes RESP3 dicts from `FT.SEARCH`, `FT.AGGREGATE`, and `WITHCURSOR` to RESP2 flat-pair shapes, and converts flat `FT.INFO` replies (including per-attribute lists) to RESP3 maps. `aredis_om/model/search_shim.py` handles the reverse direction for Valkey (flat replies on RESP3 connections → RESP3 maps) and redisvl shims. (Tested in `tests/test_protocol_compat.py`, `tests/unit/test_resp3_shim.py`, `tests/unit/test_search_shim.py`, `negotiation`, `benchmark`).
 
 ### Sync Generation (unasync)
 
@@ -181,9 +181,21 @@ docker-compose(.cluster).yml # Single-node (6380/6381) and 6-node Cluster
 * `bytes` querying now properly base64-encodes and token-escapes raw queries for `EQ/NE/IN/CONTAINS/etc` to match stored DB state.
 
 
-* **JSON Scanning:** `JsonModel.all_pks()` falls back from `_type="ReJSON-RL"` to `_type="JSON"` for modern Redis 8 compatibility.
+* **JSON Scanning:** `JsonModel.all_pks()` tries `_type="ReJSON-RL"` first and falls back to `_type="JSON"`; a server that rejects either type name (valkey-search rejects `JSON`) is skipped instead of aborting the scan.
 * **Error Handling:** `FindQuery.delete()` now logs swallowed `ResponseError`s as `WARNING` for easier Cluster slot-debugging.
 * **Valkey OSS Support:** `tests/test_oss_redis_features.py` fixture removed `Migrator().run()` (calls `FT.CREATE` which requires search modules absent on plain Valkey 9). The 9 HashModel CRUD tests now pass on both Redis and Valkey without modules.
+
+## 7a. Valkey Compatibility (valkey 9.2 / valkey-search 1.3)
+
+Strategy: keep the Redis command surface; add client-side shims where Valkey's wire replies or flags differ. No Valkey-specific command wrappers.
+
+* **Reply-shape shim (`aredis_om/model/search_shim.py`):** valkey-search answers `FT.SEARCH` / `FT.AGGREGATE` / `FT.INFO` with RESP2 flat shapes even on a RESP3 connection, while redis-py picks its parser from the client `protocol` (default None → RESP3) and raises `AttributeError: 'list' object has no attribute 'items'`. `shape_aware_client()` replaces the client's `ft()` factory with `ShapeAwareSearch` / `AsyncShapeAwareSearch` subclasses that reshape flat replies to RESP3 maps in `_parse_results` **only when the client is RESP3-mode and the reply is a list**. Redis 8 map replies short-circuit on `isinstance`, so the shim is a no-op on Redis (no copies, no extra parsing). The client is modified in place (flag-guarded), keeping redisvl's `isinstance` checks valid.
+* **`ensure_redisvl_shims()`:** wraps redisvl's `RedisConnectionFactory.sync_to_async_redis` (redisvl extensions derive a fresh async client from the injected sync client, which would miss the `ft()` override) and patches `SearchIndex.delete` / `AsyncSearchIndex.delete` to retry without `DD` (valkey-search rejects the flag; keys are cleared first to preserve `drop=True`). Installed from `get_redisvl_index()` and `sync_client_for_model()`; idempotent; no-op without redisvl.
+* **`FT.INFO`:** `ft_info()` + `parse_ft_info_response()` shape-sniff raw replies (Valkey returns flat pairs on both protocols), convert Valkey flat attribute lists (`FLAG 0/1` pairs, nested vector `index`/`algorithm`) into Redis 8 attribute maps, and normalize nested `Index Errors`. Used by the migrator, `check_index_health`, and tests instead of `conn.ft().info()`.
+* **Cursor totals:** valkey-search reports the first chunk's row count in cursor replies. `iter_cursor()` counts matches with one `FT.SEARCH ... LIMIT 0 0` when the reported total cannot be global; on Redis this extra query is skipped. `FindQueryCursor.read()` also accumulates rows and promotes `total` on exhaustion.
+* **Detection:** never from `redis_version` (Valkey masks it as 7.2.4). `INFO server` has `valkey_version`; tests use `tests/_sync_redis.is_valkey_server()` and the `valkey_unsupported(...)` marker in `tests/conftest.py`.
+* **Verified tallies:** valkey 9.2.1: `tests` 1650 passed / 548 skipped / 1 xfailed, `tests_sync` 1619 passed / 565 skipped. Redis 8.12.0: 2077 / 121 and 2044 / 140.
+* **Server gaps (tests skipped on Valkey):** GEO fields; `FT.ALIAS*`; `matched_terms()`; `SUNIONCARD`/`SDIFFCARD`; `FLOAT64` vectors; `FT.HYBRID` filter expressions; multiple `VECTOR_RANGE` predicates; `TFIDF` scorer; JSON TAG indexing of array fields (valkey-search #1575); `FT.DROPINDEX ... DD`; the 1000-index-per-server cap (full-suite runs need a fresh server). Details in `docs/upcoming_valkey.mdx`.
 
 ## 8. Audits (Performance & Security)
 
