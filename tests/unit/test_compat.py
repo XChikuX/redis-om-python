@@ -36,7 +36,9 @@ class TestModelFieldProperties:
         assert field.default == 0
 
     def test_default_factory_is_called_for_the_default(self):
-        field = ModelField(field_info=FieldInfo(annotation=list, default_factory=list), name="items")
+        field = ModelField(
+            field_info=FieldInfo(annotation=list, default_factory=list), name="items"
+        )
         assert field.get_default() == []
 
 

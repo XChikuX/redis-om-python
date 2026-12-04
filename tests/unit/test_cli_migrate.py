@@ -69,7 +69,9 @@ class TestRunMigrations:
         assert fake_migrator[0].run_calls == [{"dry_run": False}]
 
     @py_test_mark_asyncio
-    async def test_declining_leaves_the_migrations_unapplied(self, fake_migrator, monkeypatch):
+    async def test_declining_leaves_the_migrations_unapplied(
+        self, fake_migrator, monkeypatch
+    ):
         _FakeMigrator.migrations = ["CREATE idx"]
         monkeypatch.setattr("builtins.input", lambda prompt: "n")
 
@@ -77,7 +79,9 @@ class TestRunMigrations:
         assert fake_migrator[0].run_calls == []
 
     @py_test_mark_asyncio
-    async def test_no_pending_migrations_does_not_prompt(self, fake_migrator, monkeypatch):
+    async def test_no_pending_migrations_does_not_prompt(
+        self, fake_migrator, monkeypatch
+    ):
         def unexpected_prompt(prompt):
             raise AssertionError(f"unexpected prompt: {prompt}")
 
@@ -96,5 +100,7 @@ class TestMigrateCommand:
         assert fake_migrator[0].run_calls == [{"dry_run": True}]
 
     def test_a_plain_result_is_returned_as_is(self, monkeypatch):
-        monkeypatch.setattr(cli_migrate_module, "_run_migrations", lambda module, dry_run=False: "plain")
+        monkeypatch.setattr(
+            cli_migrate_module, "_run_migrations", lambda module, dry_run=False: "plain"
+        )
         assert migrate.callback(module="pkg.models", dry_run=True) == "plain"

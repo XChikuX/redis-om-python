@@ -112,7 +112,9 @@ class TestConnectionKwargs:
         assert _connection_kwargs(client) == {"host": "example"}
 
     def test_cluster_kwargs_come_from_the_nodes_manager(self):
-        client = SimpleNamespace(nodes_manager=SimpleNamespace(connection_kwargs={"port": 7001}))
+        client = SimpleNamespace(
+            nodes_manager=SimpleNamespace(connection_kwargs={"port": 7001})
+        )
         assert _connection_kwargs(client) == {"port": 7001}
 
     def test_unknown_client_shape_yields_no_kwargs(self):
@@ -152,8 +154,13 @@ class TestNativeResp3Shapes:
         assert _redisvl_native_resp3_shapes(_client_with_kwargs(protocol=2)) is False
 
     def test_unparseable_protocol_is_not_native(self):
-        assert _redisvl_native_resp3_shapes(_client_with_kwargs(protocol="resp3")) is False
-        assert _redisvl_native_resp3_shapes(_client_with_kwargs(protocol=object())) is False
+        assert (
+            _redisvl_native_resp3_shapes(_client_with_kwargs(protocol="resp3")) is False
+        )
+        assert (
+            _redisvl_native_resp3_shapes(_client_with_kwargs(protocol=object()))
+            is False
+        )
 
 
 class TestAsyncConnectionAccepts:
@@ -196,9 +203,13 @@ class TestStripAsyncIncompatiblePoolKwargs:
             "maintenance_state": object(),
             "host": "h",
         }
-        client = SimpleNamespace(connection_pool=SimpleNamespace(connection_kwargs=kwargs))
+        client = SimpleNamespace(
+            connection_pool=SimpleNamespace(connection_kwargs=kwargs)
+        )
         monkeypatch.setattr(
-            ai_connection, "_async_connection_accepts", lambda kwarg: kwarg != "maintenance_state"
+            ai_connection,
+            "_async_connection_accepts",
+            lambda kwarg: kwarg != "maintenance_state",
         )
 
         _strip_async_incompatible_pool_kwargs(client)
@@ -276,7 +287,9 @@ class TestResp2ClientForModel:
 
 
 def _cache_model(global_prefix, model_prefix):
-    meta = SimpleNamespace(global_key_prefix=global_prefix, model_key_prefix=model_prefix)
+    meta = SimpleNamespace(
+        global_key_prefix=global_prefix, model_key_prefix=model_prefix
+    )
     return SimpleNamespace(_meta=meta)
 
 
@@ -285,7 +298,10 @@ class TestDefaultCacheName:
         assert _default_cache_name(_cache_model(None, ""), "embcache") == "embcache"
 
     def test_model_prefix_without_a_global_prefix(self):
-        assert _default_cache_name(_cache_model("", "orders"), "embcache") == "orders:embcache"
+        assert (
+            _default_cache_name(_cache_model("", "orders"), "embcache")
+            == "orders:embcache"
+        )
 
     def test_global_and_model_prefixes_are_joined(self):
         model = _cache_model(":shop:", ":orders:")
@@ -323,7 +339,9 @@ def _flat_options():
 
 
 def _vector_field(source):
-    return Field(vector_options=_flat_options(), vectorizer=_DuckVectorizer(), source=source)
+    return Field(
+        vector_options=_flat_options(), vectorizer=_DuckVectorizer(), source=source
+    )
 
 
 class TestResolveVectorizerRef:
@@ -396,7 +414,9 @@ class TestBuildEmbeddingSpecs:
             class _IntSource(JsonModel):
                 count: int
                 v: List[float] = Field(
-                    vector_options=_flat_options(), vectorizer="openai:m", source="count"
+                    vector_options=_flat_options(),
+                    vectorizer="openai:m",
+                    source="count",
                 )
 
     def test_vectorizer_must_be_a_spec_or_an_instance(self):
@@ -412,7 +432,9 @@ class TestBuildEmbeddingSpecs:
 class TestEmbedText:
     @py_test_mark_asyncio
     async def test_provider_embedding_error_is_raised_as_is(self):
-        spec = EmbeddingSpec("v", "body", _DuckVectorizer(error=EmbeddingError("quota")))
+        spec = EmbeddingSpec(
+            "v", "body", _DuckVectorizer(error=EmbeddingError("quota"))
+        )
         with pytest.raises(EmbeddingError, match="^quota$"):
             await embed_text(spec, "hello")
 

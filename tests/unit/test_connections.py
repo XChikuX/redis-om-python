@@ -110,7 +110,9 @@ class TestGetRedisConnection:
             return sentinel
 
         monkeypatch.setattr(connections_module.redis, "RedisCluster", fake_cluster)
-        conn = get_redis_connection(startup_nodes=[{"host": "127.0.0.1", "port": "7001"}])
+        conn = get_redis_connection(
+            startup_nodes=[{"host": "127.0.0.1", "port": "7001"}]
+        )
         assert conn is sentinel
         assert calls["kwargs"]["decode_responses"] is True
         assert calls["kwargs"]["startup_nodes"] == [
@@ -125,7 +127,8 @@ class TestProtocolVersion:
 
     def test_unusable_pool_value_falls_back_to_the_made_connection(self):
         pool = SimpleNamespace(
-            get_protocol=lambda: None, make_connection=lambda: SimpleNamespace(protocol=2)
+            get_protocol=lambda: None,
+            make_connection=lambda: SimpleNamespace(protocol=2),
         )
         assert protocol_version(SimpleNamespace(connection_pool=pool)) == 2
 

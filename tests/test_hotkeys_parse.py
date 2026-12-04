@@ -182,7 +182,12 @@ class TestHotkeysStartArgs:
         db = _FakeDb()
         assert (
             await hotkeys_start(
-                db, metrics=["cpu", "net"], top_k=5, duration_seconds=2, sample_ratio=3, slots=[0, 1]
+                db,
+                metrics=["cpu", "net"],
+                top_k=5,
+                duration_seconds=2,
+                sample_ratio=3,
+                slots=[0, 1],
             )
             is True
         )

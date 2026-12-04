@@ -201,7 +201,9 @@ class TestSqlQueryTarget:
 
 class TestValidateJsonSchemaOverrides:
     def test_non_dict_field_entries_are_ignored(self):
-        _validate_json_schema_overrides("_Doc", {"fields": ["not-a-dict", {"name": "title"}]})
+        _validate_json_schema_overrides(
+            "_Doc", {"fields": ["not-a-dict", {"name": "title"}]}
+        )
 
     def test_path_must_match_the_field_name(self):
         overrides = {"fields": [{"name": "title", "path": "$.other"}]}

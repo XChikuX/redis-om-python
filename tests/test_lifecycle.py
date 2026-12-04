@@ -396,9 +396,7 @@ class TestRequireDecoded:
         # redis-py keeps the raw URL string in connection_kwargs
         # ('False', not False), so the check must normalise it.
         lifecycle = RedisLifecycle(pools={})
-        external = get_redis_connection(
-            url=redis_url().replace("decode_responses=True", "decode_responses=False")
-        )
+        external = get_redis_connection(url=redis_url(decode_responses=False))
         try:
             lifecycle.register("ext", external)
             with pytest.raises(ValueError, match="decode_responses=False"):

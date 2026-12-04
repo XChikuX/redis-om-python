@@ -627,7 +627,9 @@ class TestAliasAdoptErrors:
             with pytest.raises(redis.ResponseError, match="Unknown argument"):
                 await mig._alias_adopt()
         assert any(
-            "during adoption" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+            "during adoption" in r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING
         )
         assert mig.conn.calls[0][0] == "dropindex"
 
@@ -756,9 +758,10 @@ class TestIndexReady:
 
 class TestNormalizeIndexNames:
     def test_multi_node_fanout_dict_reply(self):
-        assert _normalize_index_names(
-            {"node-a": ["a", b"b"], "node-b": ["a"]}
-        ) == ["a", "b"]
+        assert _normalize_index_names({"node-a": ["a", b"b"], "node-b": ["a"]}) == [
+            "a",
+            "b",
+        ]
 
     def test_nested_lists_are_flattened(self):
         assert _normalize_index_names([["a"], ("b",), [b"a"]]) == ["a", "b"]
