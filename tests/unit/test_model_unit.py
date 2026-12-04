@@ -945,3 +945,99 @@ class TestSmallBranches:
         assert (
             m.JsonModel._extract_field_info(SimpleNamespace(metadata=[field])) is field
         )
+
+
+class TestRemainingBranches:
+    def test_datetime_converter_aware_datetime(self):
+        aware = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
+
+        assert m.convert_datetime_to_timestamp(aware) == aware.timestamp()
+
+    def test_cached_query_properties(self):
+        class Doc(JsonModel, index=True):
+            name: str = Field(index=True)
+
+        query = Doc.find(Doc.name == "a")
+
+        assert query.query is query.query
+        assert query.expression is query.expression
+        assert query.pagination is query.pagination
+
+    def test_field_info_left_branch_renders_alias(self):
+        class Doc(JsonModel, index=True):
+            name: str = Field(index=True, alias="nm")
+
+        expression = m.Expression(
+            left=Doc.model_fields["name"], op=m.Operators.EQ, right="x", parents=[]
+        )
+
+        assert m.FindQuery.resolve_redisearch_query(expression, Doc) == "@nm:{x}"
+
+    def test_field_info_left_branch_rejects_unindexed(self):
+        class Doc(JsonModel):
+            name: str = Field(alias="nm")
+
+        expression = m.Expression(
+            left=Doc.model_fields["name"], op=m.Operators.EQ, right="x", parents=[]
+        )
+
+        with pytest.raises(m.QueryNotSupportedError, match="isn't indexed"):
+            m.FindQuery.resolve_redisearch_query(expression, Doc)
+
+    def test_aggregate_rows_resp2_shape_is_sliced(self):
+        class Doc(HashModel, index=True):
+            name: str = Field(index=True)
+
+        result = run_sync(
+            m.FindQueryCursor._models_from_aggregate_result,
+            Doc,
+            [3, ["a", "b"]],
+        )
+
+        assert result == []
+
+    def test_relationship_info(self):
+        info = m.RelationshipInfo(back_populates="x", link_model=int)
+
+        assert info.back_populates == "x"
+        assert info.link_model is int
+
+    def test_outer_type_compat_attribute(self):
+        assert m.outer_type_or_annotation(SimpleNamespace(outer_type_=int)) is int
+
+    def test_embedded_model_post_init_clears_proxy_pk(self):
+        class Item(EmbeddedJsonModel):
+            name: str
+
+        proxy = m.ExpressionProxy(m.JsonModel.model_fields["pk"], [])
+        item = Item.model_construct(name="a", pk=proxy)
+
+        assert item.pk is None
+
+    def test_key_falls_back_to_primary_key_name(self):
+        class Doc(HashModel):
+            seq: int = Field(primary_key=True)
+
+        doc = Doc(seq=3)
+        Doc._meta.primary_key = m.PrimaryKey(name="seq", field=SimpleNamespace())
+
+        assert doc.key().endswith(":3")
+
+
+class TestKnnCopy:
+    def test_sort_by_preserves_knn(self):
+        class Doc(JsonModel, index=True):
+            age: int = Field(index=True, sortable=True)
+            emb: List[float] = Field(
+                vector_options=VectorFieldOptions.flat(
+                    type=VectorFieldOptions.TYPE.FLOAT32,
+                    dimension=2,
+                    distance_metric=VectorFieldOptions.DISTANCE_METRIC.COSINE,
+                )
+            )
+
+        knn = m.KNNExpression(1, Doc.emb, b"\x00" * 8)
+        sorted_query = Doc.find(knn=knn).sort_by("age")
+
+        assert sorted_query.knn is knn
+        assert "=>[KNN" in sorted_query.query

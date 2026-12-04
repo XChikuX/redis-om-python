@@ -359,3 +359,29 @@ async def test_hydrate_empty_search_result(blob_doc):
     Doc, _binary, _pk = blob_doc
 
     assert await Doc.find(Doc.content == "missing").execute() == []
+
+
+@py_test_mark_asyncio
+async def test_hash_field_ttl_at_px(people):
+    import time
+
+    person = await people.find(people.age == 0).first()
+
+    assert await person.set_field_ttl_at("age", int(time.time()) + 1000, px=True) > 0
+
+
+@py_test_mark_asyncio
+async def test_get_value_returns_none_for_absent_field(redis, key_prefix):
+    class Doc(JsonModel, index=True):
+        name: Optional[str] = None
+        tags: List[str] = Field(default=[])
+
+        class Meta:
+            global_key_prefix = key_prefix
+            database = redis
+
+    doc = Doc(tags=["a"])
+    await doc.save()
+    await redis.json().set(doc.key(), "$", {"tags": ["a"]})
+
+    assert await Doc.get_value(doc.pk, "name") is None

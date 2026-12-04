@@ -16,6 +16,10 @@ from aredis_om.model.stream import (
 )
 
 
+def py_test_mark_asyncio(f):
+    return pytest.mark.asyncio(f)
+
+
 class FakeDB:
     def __init__(self, handler: Optional[Callable[..., Any]] = None):
         self.calls = []
@@ -36,7 +40,7 @@ def _reset_caps():
 
 
 class TestSupports:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_empty_command_info_marks_missing_and_caches(self):
         db = FakeDB(lambda *a: [])
         stream = RedisStream(db, "s")
@@ -45,13 +49,13 @@ class TestSupports:
         assert await stream._supports("xackdel") is False
         assert db.calls == [["COMMAND", "INFO", "xackdel"]]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_nil_entry_marks_missing(self):
         stream = RedisStream(FakeDB(lambda *a: [None]), "s")
 
         assert await stream._supports("xnack") is False
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_exception_marks_missing(self):
         def boom(*args):
             raise ResponseError("ERR unknown command")
@@ -60,7 +64,7 @@ class TestSupports:
 
         assert await stream._supports("xnack") is False
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_known_command_reports_true(self):
         stream = RedisStream(FakeDB(lambda *a: [1]), "s")
 
@@ -68,7 +72,7 @@ class TestSupports:
 
 
 class TestAdd:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_minid_approximate(self):
         db = FakeDB(lambda *a: "1-0")
         stream = RedisStream(db, "s")
@@ -76,7 +80,7 @@ class TestAdd:
         assert await stream.add({"a": 1}, minid="5-0") == "1-0"
         assert db.calls[-1] == ["XADD", "s", "MINID", "~", "5-0", "*", "a", 1]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_minid_exact(self):
         db = FakeDB(lambda *a: "1-0")
         stream = RedisStream(db, "s")
@@ -86,7 +90,7 @@ class TestAdd:
 
 
 class TestReadGroupArgs:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_unsupported_caps_warn_and_keep_other_options(self):
         def handler(*args):
             if args[-1] == "$":
@@ -127,7 +131,7 @@ class TestReadGroupArgs:
 
 
 class TestCreateGroup:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_other_errors_propagate(self):
         def boom(*args):
             raise ResponseError("ERR boom")
@@ -139,7 +143,7 @@ class TestCreateGroup:
 
 
 class TestDelete:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_delete_returns_count(self):
         db = FakeDB(lambda *a: 2)
         stream = RedisStream(db, "s")
@@ -149,7 +153,7 @@ class TestDelete:
 
 
 class TestAckAndDelete:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_scalar_reply_from_supported_command(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -160,7 +164,7 @@ class TestAckAndDelete:
 
         assert await stream.ack_and_delete("g", "1-0", strategy="acked") == 4
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_fallback_acks_then_deletes(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -175,7 +179,7 @@ class TestAckAndDelete:
         assert await stream.ack_and_delete("g", "1-0", "2-0") == 3
         assert [call[0] for call in db.calls[-2:]] == ["XACK", "XDEL"]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_fallback_without_ids_skips_delete(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -190,7 +194,7 @@ class TestAckAndDelete:
 
 
 class TestDeleteEx:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_strategy_is_upper_cased(self):
         db = FakeDB(lambda *a: [2])
         stream = RedisStream(db, "s")
@@ -198,7 +202,7 @@ class TestDeleteEx:
         assert await stream.delete_ex("1-0", strategy="delref") == 2
         assert db.calls[-1] == ["XDELEX", "s", "DELREF", "IDS", "1", "1-0"]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_fallback_deletes_with_xdel(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -213,7 +217,7 @@ class TestDeleteEx:
 
 
 class TestNack:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_retry_appends_retrycount(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -236,7 +240,7 @@ class TestNack:
             "0",
         ]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_unsupported_returns_zero_without_command(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -251,7 +255,7 @@ class TestNack:
 
 
 class TestClaimShapes:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_justid_accepts_tuples_lists_and_scalars(self):
         shapes = [("1-0", None), ["2-0", [("a", "1")]], "3-0"]
         stream = RedisStream(FakeDB(lambda *a: shapes), "s")
@@ -266,7 +270,7 @@ class TestClaimShapes:
 
 
 class TestTrim:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_strategy_and_minid(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -282,7 +286,7 @@ class TestTrim:
         await stream.trim(minid="10-0")
         assert db.calls[-1] == ["XTRIM", "s", "MINID", "~", "10-0"]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_strategy_dropped_when_unsupported(self):
         def handler(*args):
             if args[0] == "COMMAND":
@@ -297,7 +301,7 @@ class TestTrim:
 
 
 class TestRangeCount:
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_range_count(self):
         db = FakeDB(lambda *a: [])
         stream = RedisStream(db, "s")
@@ -305,7 +309,7 @@ class TestRangeCount:
         await stream.range("-", "+", count=2)
         assert db.calls[-1] == ["XRANGE", "s", "-", "+", "COUNT", 2]
 
-    @pytest.mark.asyncio
+    @py_test_mark_asyncio
     async def test_revrange_count(self):
         db = FakeDB(lambda *a: [])
         stream = RedisStream(db, "s")

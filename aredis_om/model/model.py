@@ -1943,6 +1943,7 @@ class FindQuery:
     def dict(self) -> Dict[str, Any]:
         return dict(
             model=self.model,
+            knn=self.knn,
             offset=self.offset,
             page_size=self.page_size,
             limit=self.limit,
