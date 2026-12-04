@@ -24,9 +24,7 @@ from aredis_om.util import ASYNC_MODE
 from ._sync_redis import has_redisearch
 from .conftest import py_test_mark_asyncio, redis_url
 
-pytestmark = pytest.mark.skipif(
-    not has_redisearch(), reason="requires RediSearch"
-)
+pytestmark = pytest.mark.skipif(not has_redisearch(), reason="requires RediSearch")
 
 
 @pytest_asyncio.fixture
@@ -72,9 +70,7 @@ async def test_cursor_all_reads_every_page(people):
 
 @py_test_mark_asyncio
 async def test_iter_cursor_passes_sort_and_max_idle(people):
-    cursor = await people.find().sort_by("-age").iter_cursor(
-        count=2, max_idle=1000
-    )
+    cursor = await people.find().sort_by("-age").iter_cursor(count=2, max_idle=1000)
 
     assert len(await cursor.read()) == 2
     await cursor.close()
@@ -173,9 +169,7 @@ async def vectors(redis, key_prefix):
 
     await Migrator().run()
     for i in range(3):
-        await Doc(
-            name=f"v{i}", age=i, embedding=[float(i), 0.0, 0.0, 0.0]
-        ).save()
+        await Doc(name=f"v{i}", age=i, embedding=[float(i), 0.0, 0.0, 0.0]).save()
     return Doc
 
 
@@ -350,7 +344,9 @@ async def test_iter_cursor_falls_back_to_count_matches(vectors, monkeypatch):
     from aredis_om.model import model as model_module
 
     monkeypatch.setattr(
-        model_module.FindQueryCursor, "_aggregate_total", staticmethod(lambda *a, **k: 0)
+        model_module.FindQueryCursor,
+        "_aggregate_total",
+        staticmethod(lambda *a, **k: 0),
     )
     cursor = await vectors.find().iter_cursor(count=2)
 

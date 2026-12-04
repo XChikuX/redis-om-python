@@ -135,7 +135,10 @@ class TestLegacyConverters:
 
 class TestConversionPlans:
     def test_missing_annotation_returns_none(self):
-        assert m._resolve_field_type_for_conversion(SimpleNamespace(annotation=None)) is None
+        assert (
+            m._resolve_field_type_for_conversion(SimpleNamespace(annotation=None))
+            is None
+        )
 
     def test_is_hash_model_with_non_class(self):
         assert m._is_hash_model(42) is False
@@ -166,13 +169,13 @@ class TestConversionPlans:
         class Point:
             x: int = 1
 
-        assert m._save_convert_value(dataclass_plan, Coordinates(1.0, 2.0)).count(",") == 1
+        assert (
+            m._save_convert_value(dataclass_plan, Coordinates(1.0, 2.0)).count(",") == 1
+        )
         assert m._save_convert_value(dataclass_plan, Point()) == {"x": 1}
 
     def test_save_convert_aware_datetime_in_list(self):
-        plan = m._FieldPlan(
-            kind=m._KIND_DATETIME_LIST, target_type=datetime.datetime
-        )
+        plan = m._FieldPlan(kind=m._KIND_DATETIME_LIST, target_type=datetime.datetime)
         aware = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
 
         converted = m._save_convert_value(plan, [aware])
@@ -319,7 +322,9 @@ class TestJsonSchema:
         class Doc(JsonModel, index=True):
             anything: Any = Field(index=True, sortable=True)
 
-        assert "anything AS anything TAG SEPARATOR | SORTABLE" in Doc.redisearch_schema()
+        assert (
+            "anything AS anything TAG SEPARATOR | SORTABLE" in Doc.redisearch_schema()
+        )
 
     def test_literal_field_resolves_to_str(self):
         class Doc(JsonModel, index=True):
@@ -399,9 +404,7 @@ class TestQueryValidation:
             right="a",
             parents=[],
         )
-        expression = m.Expression(
-            left=left, op=m.Operators.EQ, right=left, parents=[]
-        )
+        expression = m.Expression(left=left, op=m.Operators.EQ, right=left, parents=[])
 
         with pytest.raises(m.QueryNotSupportedError, match="E8"):
             m.FindQuery.resolve_redisearch_query(expression, model)
@@ -423,15 +426,15 @@ class TestQueryValidation:
         right = SimpleNamespace(
             name="tag", annotation=str, field_info=model.model_fields["tag"]
         )
-        expression = m.Expression(
-            left=left, op=m.Operators.EQ, right=right, parents=[]
-        )
+        expression = m.Expression(left=left, op=m.Operators.EQ, right=right, parents=[])
 
         with pytest.raises(m.QueryNotSupportedError, match="Comparing fields"):
             m.FindQuery.resolve_redisearch_query(expression, model)
 
     def test_embedded_alias_is_resolved(self, model):
-        assert "@items_sku:{abc}" in model.find(model.items == {"item_sku": "abc"}).query
+        assert (
+            "@items_sku:{abc}" in model.find(model.items == {"item_sku": "abc"}).query
+        )
 
     def test_embedded_unknown_field_is_rejected(self, model):
         with pytest.raises(m.QuerySyntaxError, match="not defined on embedded"):
@@ -449,9 +452,7 @@ class TestQueryValidation:
         query = model.find()
         field = model.model_fields["items"]
 
-        assert (
-            query.resolve_embedded_model_container_query(field, "nope", []) is None
-        )
+        assert query.resolve_embedded_model_container_query(field, "nope", []) is None
 
     def test_bare_container_has_no_embedded_class(self, model):
         field = SimpleNamespace(annotation=List, alias="items")
@@ -463,9 +464,7 @@ class TestQueryValidation:
         assert isinstance(m.FindQuery.expand_tag_value(object()), str)
 
     def test_sort_field_unwraps_model_list(self, model):
-        assert (
-            model.find().resolve_sort_field("items.qty")[0] == "items_qty"
-        )
+        assert model.find().resolve_sort_field("items.qty")[0] == "items_qty"
 
     def test_sort_field_rejects_non_model_path(self, model):
         with pytest.raises(m.QueryNotSupportedError, match="does not exist"):
@@ -806,18 +805,14 @@ class TestSmallBranches:
 
         fields = {"items": SimpleNamespace(annotation=List[Inner])}
 
-        decoded = m.convert_base64_to_bytes(
-            {"items": [{"blob": "AAE="}]}, fields
-        )
+        decoded = m.convert_base64_to_bytes({"items": [{"blob": "AAE="}]}, fields)
 
         assert decoded == {"items": [{"blob": b"\x00\x01"}]}
 
     def test_base64_converter_list_without_inner_type(self):
         fields = {"items": SimpleNamespace(annotation=List)}
 
-        assert m.convert_base64_to_bytes({"items": ["a"]}, fields) == {
-            "items": ["a"]
-        }
+        assert m.convert_base64_to_bytes({"items": ["a"]}, fields) == {"items": ["a"]}
 
     def test_base64_converter_unknown_list_inner_type(self):
         fields = {"items": SimpleNamespace(annotation=List[int])}
@@ -905,9 +900,7 @@ class TestSmallBranches:
 
     def test_find_first_nonempty_value_skips_non_dict(self):
         assert (
-            m.RedisModel._find_first_nonempty_value(
-                "not-a-dict", {"k": 1}, keys=("k",)
-            )
+            m.RedisModel._find_first_nonempty_value("not-a-dict", {"k": 1}, keys=("k",))
             == 1
         )
 
@@ -946,5 +939,9 @@ class TestSmallBranches:
 
         field = Doc.model_fields["name"]
 
-        assert m.JsonModel._extract_field_info(SimpleNamespace(field_info=field)) is field
-        assert m.JsonModel._extract_field_info(SimpleNamespace(metadata=[field])) is field
+        assert (
+            m.JsonModel._extract_field_info(SimpleNamespace(field_info=field)) is field
+        )
+        assert (
+            m.JsonModel._extract_field_info(SimpleNamespace(metadata=[field])) is field
+        )

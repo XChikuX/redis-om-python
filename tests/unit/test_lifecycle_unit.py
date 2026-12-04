@@ -105,7 +105,9 @@ class TestPoolConfigModes:
         assert PoolConfig("redis://example:6379").decodes() is True
 
     def test_decodes_url_with_parameter_is_unknown(self):
-        assert PoolConfig("redis://example:6379?decode_responses=false").decodes() is None
+        assert (
+            PoolConfig("redis://example:6379?decode_responses=false").decodes() is None
+        )
 
 
 class TestConnectionProbes:
