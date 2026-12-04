@@ -50,6 +50,11 @@ class TestListIndexAliases:
         db = _FakeDb(return_value=b"single-alias")
         assert await list_index_aliases(db, "idx") == ["single-alias"]
 
+    @py_test_mark_asyncio
+    async def test_str_scalar_reply(self):
+        db = _FakeDb(return_value="single-alias")
+        assert await list_index_aliases(db, "idx") == ["single-alias"]
+
 
 class TestHasFtAliaslist:
     @py_test_mark_asyncio

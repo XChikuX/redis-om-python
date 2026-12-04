@@ -263,3 +263,21 @@ class TestFallbacks:
         # wraps both errors in a single ValueError.
         with pytest.raises(ValueError):
             jsonable_encoder(_Opaque())
+
+
+class TestDunderRootAlias:
+    def test_value_under_the_dunder_root_alias_is_unwrapped(self):
+        from pydantic import Field
+
+        class Root(BaseModel):
+            value: str = Field(alias="__root__")
+
+        assert jsonable_encoder(Root(**{"__root__": "x"})) == "x"
+
+
+class TestSubclassIsinstanceFallback:
+    def test_bytes_subclass_uses_the_bytes_encoder(self):
+        class Payload(bytes):
+            pass
+
+        assert jsonable_encoder(Payload(b"abc")) == "abc"

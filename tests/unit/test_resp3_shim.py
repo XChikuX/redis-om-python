@@ -14,6 +14,7 @@ import pytest
 
 from aredis_om.model.resp3_shim import (
     _decode_dict_keys,
+    _info_attribute_to_resp3,
     extract_key_from_row,
     is_resp3_search_response,
     parse_ft_info_response,
@@ -606,3 +607,39 @@ class TestParseFtInfoResponse:
     def test_scalar_rows_are_skipped(self):
         converted = resp2_aggregate_to_resp3([1, "garbage", ["a", "1"]])
         assert converted["results"] == [{"extra_attributes": {"a": "1"}}]
+
+
+class TestSplitSearchResponseEdgeCases:
+    def test_non_dict_entries_in_resp3_results_are_skipped(self):
+        raw = {
+            "total_results": 2,
+            "results": [None, {"id": "k", "extra_attributes": {"a": "1"}}],
+        }
+        total, rows = split_search_response(raw, protocol=3)
+        assert total == 2
+        assert rows == [["id", "k", "a", "1"]]
+
+    def test_resp2_aggregate_accepts_dict_rows(self):
+        total, rows = split_search_response(
+            [2, {"extra_attributes": {"a": "1"}}, ["b", "2"]], command="aggregate"
+        )
+        assert total == 2
+        assert rows == [["a", "1"], ["b", "2"]]
+
+    def test_empty_or_missing_reply(self):
+        assert split_search_response([]) == (0, [])
+        assert split_search_response(None) == (0, [])
+
+    def test_cursor_with_a_non_container_payload_keeps_the_cursor_id(self):
+        assert split_cursor_response([None, 7]) == ([], 7)
+
+
+class TestInfoAttributeShapes:
+    def test_attribute_map_is_passed_through(self):
+        attr = {"identifier": "a", "field_name": "a", "type": "TAG"}
+        assert _info_attribute_to_resp3(attr) is attr
+
+    def test_resp3_attributes_inside_a_flat_info_reply_are_kept(self):
+        attr = {"identifier": "a", "field_name": "a", "type": "TAG"}
+        info = resp2_info_to_resp3(["index_name", "idx", "attributes", [attr]])
+        assert info["attributes"] == [attr]

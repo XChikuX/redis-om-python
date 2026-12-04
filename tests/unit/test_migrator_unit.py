@@ -14,6 +14,7 @@ End-to-end coverage (against a real Redis) is provided by
 import json
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,10 @@ from aredis_om.model.migrations.migrator import (
     IndexMigration,
     MigrationAction,
     MigrationError,
+    _index_ready,
+    _normalize_index_names,
+    create_index,
+    create_physical_index,
     import_submodules,
     physical_index_name,
     schema_hash_key,
@@ -542,3 +547,218 @@ class TestIndexMigrationAliasCleanup:
             await mig._alias_cleanup()
         # idx_b's drop was still attempted.
         assert any("Stale physical index" in r.message for r in caplog.records)
+
+
+# ── alias swap / adopt error paths ──────────────────────────────────────────
+
+
+class _AliasConn:
+    """Connection fake whose ``ft(name).aliasupdate`` errors are scripted."""
+
+    def __init__(self, *, errors=()):
+        self.calls = []
+        self._errors = list(errors)
+
+    def ft(self, name):
+        conn = self
+
+        class _Ft:
+            async def aliasupdate(self, alias):
+                conn.calls.append(("aliasupdate", name, alias))
+                if conn._errors:
+                    raise conn._errors.pop(0)
+                return True
+
+            async def dropindex(self, **kwargs):
+                conn.calls.append(("dropindex", name, kwargs))
+
+        return _Ft()
+
+
+def _alias_migration(action, *, alias, errors=()):
+    mig = IndexMigration(
+        model_name="m",
+        index_name="idx__v11111111",
+        schema="S",
+        hash="h",
+        action=action,
+        conn=None,
+        previous_hash=None,
+        alias_name=alias,
+    )
+    mig.conn = _AliasConn(errors=errors)
+    return mig
+
+
+class TestAliasSwap:
+    @py_test_mark_asyncio
+    async def test_no_alias_is_a_noop(self):
+        mig = _alias_migration(MigrationAction.ALIAS_SWAP, alias=None)
+        await mig._alias_swap()
+        assert mig.conn.calls == []
+
+    @py_test_mark_asyncio
+    async def test_missing_physical_index_is_treated_as_done(self):
+        error = redis.ResponseError("Alias already exists or index does not exist")
+        mig = _alias_migration(MigrationAction.ALIAS_SWAP, alias="idx", errors=[error])
+        await mig._alias_swap()
+        assert mig.conn.calls == [("aliasupdate", "idx__v11111111", "idx")]
+
+    @py_test_mark_asyncio
+    async def test_other_errors_propagate(self):
+        mig = _alias_migration(
+            MigrationAction.ALIAS_SWAP,
+            alias="idx",
+            errors=[redis.ResponseError("Unknown argument")],
+        )
+        with pytest.raises(redis.ResponseError, match="Unknown argument"):
+            await mig._alias_swap()
+
+
+class TestAliasAdoptErrors:
+    @py_test_mark_asyncio
+    async def test_failed_alias_update_is_logged_and_raised(self, caplog):
+        mig = _alias_migration(
+            MigrationAction.ALIAS_ADOPT,
+            alias="idx",
+            errors=[redis.ResponseError("Unknown argument")],
+        )
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(redis.ResponseError, match="Unknown argument"):
+                await mig._alias_adopt()
+        assert any(
+            "during adoption" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        )
+        assert mig.conn.calls[0][0] == "dropindex"
+
+
+# ── standalone index creation ───────────────────────────────────────────────
+
+
+class _StandaloneConn:
+    """Standalone connection fake with scripted ``execute_command`` replies."""
+
+    def __init__(self, replies=(), *, db=0):
+        self.calls = []
+        self.set_calls = []
+        self._replies = list(replies)
+        self.connection_pool = SimpleNamespace(connection_kwargs={"db": db})
+
+    async def execute_command(self, *args):
+        self.calls.append(args)
+        reply = self._replies.pop(0) if self._replies else None
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    async def set(self, key, value):
+        self.set_calls.append((key, value))
+
+
+_READY = ["index_name", "idx"]
+
+
+class TestCreateIndex:
+    @py_test_mark_asyncio
+    async def test_rejects_a_database_other_than_zero(self):
+        conn = _StandaloneConn(db=1)
+        with pytest.raises(MigrationError, match="only supported in database 0"):
+            await create_index(conn, "idx", "SCHEMA a TAG", "h")
+        assert conn.calls == []
+
+    @py_test_mark_asyncio
+    async def test_existing_index_is_skipped(self, caplog):
+        conn = _StandaloneConn([_READY])
+        with caplog.at_level(logging.INFO):
+            await create_index(conn, "idx", "SCHEMA a TAG", "h")
+        assert [c[0] for c in conn.calls] == ["FT.INFO"]
+        assert any("already exists" in r.getMessage() for r in caplog.records)
+        assert conn.set_calls == []
+
+    @py_test_mark_asyncio
+    async def test_created_index_records_its_schema_hash(self):
+        conn = _StandaloneConn(
+            [redis.ResponseError("Unknown index name"), None, _READY]
+        )
+        await create_index(conn, "idx", "SCHEMA a TAG", "h")
+        assert [c[0] for c in conn.calls] == ["FT.INFO", "FT.CREATE", "FT.INFO"]
+        assert conn.calls[1] == ("FT.CREATE", "idx", "SCHEMA", "a", "TAG")
+        assert conn.set_calls == [(schema_hash_key("idx"), "h")]
+
+    @py_test_mark_asyncio
+    async def test_creation_race_is_treated_as_success(self):
+        conn = _StandaloneConn(
+            [
+                redis.ResponseError("Unknown index name"),
+                redis.ResponseError("Index already exists"),
+                _READY,
+            ]
+        )
+        await create_index(conn, "idx", "SCHEMA a TAG", "h")
+        assert conn.set_calls == [(schema_hash_key("idx"), "h")]
+
+    @py_test_mark_asyncio
+    async def test_other_creation_errors_propagate(self):
+        conn = _StandaloneConn(
+            [redis.ResponseError("Unknown index name"), redis.ResponseError("No words")]
+        )
+        with pytest.raises(redis.ResponseError, match="No words"):
+            await create_index(conn, "idx", "SCHEMA a TAG", "h")
+        assert conn.set_calls == []
+
+
+class TestCreatePhysicalIndex:
+    @py_test_mark_asyncio
+    async def test_keeps_no_schema_hash_bookkeeping(self):
+        conn = _StandaloneConn(
+            [redis.ResponseError("Unknown index name"), None, _READY]
+        )
+        await create_physical_index(conn, "idx__v11111111", "SCHEMA a TAG")
+        assert conn.set_calls == []
+
+    @py_test_mark_asyncio
+    async def test_creation_race_is_treated_as_success(self):
+        conn = _StandaloneConn(
+            [
+                redis.ResponseError("Unknown index name"),
+                redis.ResponseError("Index already exists"),
+                _READY,
+            ]
+        )
+        await create_physical_index(conn, "idx__v11111111", "SCHEMA a TAG")
+
+    @py_test_mark_asyncio
+    async def test_other_creation_errors_propagate(self):
+        conn = _StandaloneConn(
+            [redis.ResponseError("Unknown index name"), redis.ResponseError("No words")]
+        )
+        with pytest.raises(redis.ResponseError, match="No words"):
+            await create_physical_index(conn, "idx__v11111111", "SCHEMA a TAG")
+
+
+class TestIndexReady:
+    def test_fully_indexed(self):
+        assert _index_ready({"percent_indexed": 1.0}) is True
+
+    def test_partially_indexed(self):
+        assert _index_ready({"percent_indexed": 0.5}) is False
+
+    def test_without_a_percentage_a_finished_backfill_is_ready(self):
+        assert _index_ready({"backfill_in_progress": 0}) is True
+        assert _index_ready({"backfill_in_progress": "false"}) is True
+
+    def test_without_a_percentage_a_running_backfill_is_not_ready(self):
+        assert _index_ready({"backfill_in_progress": 1}) is False
+
+    def test_without_either_field_is_ready(self):
+        assert _index_ready({}) is True
+
+
+class TestNormalizeIndexNames:
+    def test_multi_node_fanout_dict_reply(self):
+        assert _normalize_index_names(
+            {"node-a": ["a", b"b"], "node-b": ["a"]}
+        ) == ["a", "b"]
+
+    def test_nested_lists_are_flattened(self):
+        assert _normalize_index_names([["a"], ("b",), [b"a"]]) == ["a", "b"]

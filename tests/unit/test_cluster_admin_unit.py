@@ -492,3 +492,33 @@ class TestMigrationCommands:
         admin = ClusterAdmin(db)
         out = await admin.migration_log()
         assert out == []
+
+
+class TestProbeCommandErrors:
+    @py_test_mark_asyncio
+    async def test_slot_stats_method_false_when_probe_raises(self):
+        db = _FakeDb(
+            side_effects=[b"cluster_enabled:1\r\n", RuntimeError("unknown command")]
+        )
+        assert await ClusterAdmin(db).has_slot_stats() is False
+
+    @py_test_mark_asyncio
+    async def test_migration_method_false_when_probe_raises(self):
+        db = _FakeDb(
+            side_effects=[b"cluster_enabled:1\r\n", RuntimeError("unknown command")]
+        )
+        assert await ClusterAdmin(db).has_migration() is False
+
+    @py_test_mark_asyncio
+    async def test_slot_stats_function_false_when_probe_raises(self):
+        db = _FakeDb(
+            side_effects=[b"cluster_enabled:1\r\n", RuntimeError("unknown command")]
+        )
+        assert await has_slot_stats(db) is False
+
+    @py_test_mark_asyncio
+    async def test_migration_function_false_when_probe_raises(self):
+        db = _FakeDb(
+            side_effects=[b"cluster_enabled:1\r\n", RuntimeError("unknown command")]
+        )
+        assert await has_migration(db) is False

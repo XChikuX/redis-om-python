@@ -18,6 +18,7 @@ import pytest_asyncio
 from aredis_om import Field, HashModel, VectorFieldOptions
 from aredis_om.ai import (
     estimate_memory_savings,
+    get_embedding_cache,
     get_message_history,
     get_router,
     get_semantic_cache,
@@ -496,3 +497,138 @@ async def test_recommend_compression_validates_field(plain_base):
         recommend_compression(NoVector, "body")
     with pytest.raises(ValueError, match="does not exist"):
         recommend_compression(NoVector, "embedding")
+
+
+# --- forwarded constructor kwargs and ambiguous auto-embedding ---------------
+
+
+def _two_vector_model(redis, key_prefix):
+    """A model with two auto-embedding fields: no single vectorizer can be inferred."""
+
+    def auto_embedded(source):
+        return Field(
+            [],
+            vector_options=VectorFieldOptions.flat(
+                type=VectorFieldOptions.TYPE.FLOAT32,
+                dimension=DIMENSIONS,
+                distance_metric=VectorFieldOptions.DISTANCE_METRIC.COSINE,
+            ),
+            vectorizer=_make_vectorizer(),
+            source=source,
+        )
+
+    class Base(HashModel, abc.ABC):
+        class Meta:
+            global_key_prefix = key_prefix
+            database = redis
+
+    class Doc(Base, index=True):
+        title: str
+        body: str
+        title_embedding: List[float] = auto_embedded("title")
+        body_embedding: List[float] = auto_embedded("body")
+
+    return Doc
+
+
+@py_test_mark_asyncio
+async def test_embedding_cache_ttl_is_forwarded(emb_model, monkeypatch):
+    from redisvl.extensions.cache.embeddings import EmbeddingsCache
+
+    captured: Dict[str, Any] = {}
+    real_init = EmbeddingsCache.__init__
+
+    def spy_init(self, *args, **kwargs):
+        captured.update(kwargs)
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(EmbeddingsCache, "__init__", spy_init)
+    cache = get_embedding_cache(emb_model, ttl=60)
+    try:
+        assert captured["ttl"] == 60
+        assert captured["name"].endswith(":embcache")
+    finally:
+        cache.clear()
+
+
+@py_test_mark_asyncio
+async def test_semantic_cache_ttl_is_forwarded(emb_model, key_prefix, monkeypatch):
+    from redisvl.extensions.cache.llm import SemanticCache
+
+    captured: Dict[str, Any] = {}
+    real_init = SemanticCache.__init__
+
+    def spy_init(self, *args, **kwargs):
+        captured.update(kwargs)
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticCache, "__init__", spy_init)
+    cache = get_semantic_cache(
+        f"{key_prefix}:semcache-ttl", model_cls=emb_model, ttl=60
+    )
+    try:
+        assert captured["ttl"] == 60
+    finally:
+        cache.delete()
+
+
+@valkey_unsupported("the TFIDF SCORER")
+@py_test_mark_asyncio
+async def test_router_forwards_routing_config(emb_model, key_prefix, monkeypatch):
+    from redisvl.extensions.router import Route, RoutingConfig, SemanticRouter
+
+    captured: Dict[str, Any] = {}
+    real_init = SemanticRouter.__init__
+
+    def spy_init(self, *args, **kwargs):
+        captured.update(kwargs)
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticRouter, "__init__", spy_init)
+    routing_config = RoutingConfig(max_k=2)
+    routes = [Route(name="greet", references=["hello"])]
+    router = get_router(
+        f"{key_prefix}:router-config",
+        routes,
+        model_cls=emb_model,
+        routing_config=routing_config,
+        overwrite=True,
+    )
+    try:
+        assert captured["routing_config"] is routing_config
+    finally:
+        router.delete()
+
+
+def test_semantic_cache_requires_a_vectorizer_for_ambiguous_auto_embedding(
+    redis, key_prefix
+):
+    from aredis_om.model.model import RedisModelError
+
+    model = _two_vector_model(redis, key_prefix)
+    with pytest.raises(RedisModelError, match="multiple auto-embedding"):
+        get_semantic_cache(f"{key_prefix}:semcache-multi", model_cls=model)
+
+
+@valkey_unsupported("the TFIDF SCORER")
+def test_router_requires_a_vectorizer_for_ambiguous_auto_embedding(redis, key_prefix):
+    from redisvl.extensions.router import Route
+
+    from aredis_om.model.model import RedisModelError
+
+    model = _two_vector_model(redis, key_prefix)
+    routes = [Route(name="greet", references=["hello"])]
+    with pytest.raises(RedisModelError, match="multiple auto-embedding"):
+        get_router(f"{key_prefix}:router-multi", routes, model_cls=model)
+
+
+def test_semantic_history_requires_a_vectorizer_for_ambiguous_auto_embedding(
+    redis, key_prefix
+):
+    from aredis_om.model.model import RedisModelError
+
+    model = _two_vector_model(redis, key_prefix)
+    with pytest.raises(RedisModelError, match="multiple auto-embedding"):
+        get_message_history(
+            f"{key_prefix}:history-multi", model_cls=model, semantic=True
+        )

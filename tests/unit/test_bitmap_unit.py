@@ -11,6 +11,7 @@ from aredis_om.model.bitmap import (
     BitmapOps,
     _parse_ints,
     has_bitrange_int_array,
+    has_bitmap_ops,
 )
 
 
@@ -172,3 +173,21 @@ class TestHasBitrangeIntArray:
     async def test_false_on_empty_reply(self):
         db = _FakeDb(return_value={})
         assert await has_bitrange_int_array(db) is False
+
+
+class TestHasBitmapOps:
+    @py_test_mark_asyncio
+    async def test_true_when_diff_is_accepted(self):
+        class _DeletableDb(_FakeDb):
+            async def delete(self, *keys):
+                self.calls.append(keys)
+
+        db = _DeletableDb(return_value=0)
+        assert await has_bitmap_ops(db) is True
+        assert db.calls[0] == ("BITOP", "DIFF", "__bitmap_probe__", "__a__", "__b__")
+        assert db.calls[1] == ("__bitmap_probe__", "__a__", "__b__")
+
+    @py_test_mark_asyncio
+    async def test_false_when_server_rejects_diff(self):
+        db = _FakeDb(side_effect=RuntimeError("ERR unknown BITOP op"))
+        assert await has_bitmap_ops(db) is False

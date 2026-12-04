@@ -100,6 +100,12 @@ class TestGet:
         bless = BlessOps(db)
         assert await bless.get("k") == ["NO-EVICT"]
 
+    @py_test_mark_asyncio
+    async def test_scalar_bytes_reply(self):
+        db = _FakeDb(return_value=b"NO-EVICT")
+        bless = BlessOps(db)
+        assert await bless.get("k") == ["NO-EVICT"]
+
 
 class TestScan:
     @py_test_mark_asyncio
@@ -150,6 +156,12 @@ class TestScan:
         cursor, keys = await bless.scan()
         assert cursor == 0
         assert keys == []
+
+    @py_test_mark_asyncio
+    async def test_empty_reply(self):
+        db = _FakeDb(return_value=[])
+        bless = BlessOps(db)
+        assert await bless.scan() == (0, [])
 
 
 # ── has_bless probe ──────────────────────────────────────────────────────

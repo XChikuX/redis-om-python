@@ -175,3 +175,16 @@ class TestEnableDisable:
         await disable_keyspace_events(db)
         current = await db.config_get("notify-keyspace-events")
         assert current.get("notify-keyspace-events") in ("", None)
+
+
+class TestSubkeyPayloadEdgeCases:
+    def test_empty_subkey_payload_is_an_empty_list(self):
+        assert parse_subkeys("") == []
+
+    def test_subkeyevent_payload_without_separator_raises(self):
+        with pytest.raises(ValueError, match="malformed subkeyevent payload"):
+            parse_subkeyevent_payload("3:foo")
+
+    def test_subkeyevent_payload_with_wrong_key_length_raises(self):
+        with pytest.raises(ValueError, match="key length prefix mismatch"):
+            parse_subkeyevent_payload("9:foo|3:bar")

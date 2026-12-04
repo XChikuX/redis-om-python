@@ -12,6 +12,7 @@ Object mapping library for Redis built on Pydantic v2, utilizing Redis Search an
 
 * **Docs:** Use Context7 if available.
 * **Web Search:** Limit to one `brave-web-search` call at a time to avoid rate limits (fallback to standard fetch).
+* **Semble (code search): the repo lives in WSL2 — pass `repo` as `\\wsl.localhost\Ubuntu-24.04\root\code\redis-om-python`. Relative and `/root/...` paths resolve against the Windows drive and fail.**
 
 #### When editing files:
 

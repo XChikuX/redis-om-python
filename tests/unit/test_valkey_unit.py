@@ -74,6 +74,12 @@ class TestIsValkey:
         assert await is_valkey(client) is True
 
     @py_test_mark_asyncio
+    async def test_undecoded_bytes_reply_is_recognised(self):
+        client = InfoClient({b"valkey_version": b"9.2.1"})
+        assert await server_info(client) == {"valkey_version": "9.2.1"}
+        assert await is_valkey(client) is True
+
+    @py_test_mark_asyncio
     async def test_false_for_redis(self):
         client = InfoClient({"redis_version": "8.12.0"})
         assert await is_valkey(client) is False

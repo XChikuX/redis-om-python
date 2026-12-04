@@ -604,6 +604,34 @@ class TestResp3ReplyShapeMatrix:
         )
         assert isinstance(results, list)
 
+    @valkey_unsupported("FT.HYBRID filter expressions")
+    @py_test_mark_asyncio
+    async def test_hybrid_search_adapts_a_user_built_native_resp3_index(
+        self, key_prefix, redis
+    ):
+        """An index built directly over a ``protocol=3`` client — rather than
+        through ``get_redisvl_index`` — is adapted inside ``hybrid_search``."""
+        if not await _has_ft_hybrid(redis):
+            pytest.skip("FT.HYBRID requires Redis 8.4+")
+        conn = self._client(None, protocol=3)
+        Document = await self._make_model(conn, key_prefix)
+        index = AsyncSearchIndex(schema=to_redisvl_schema(Document), redis_client=conn)
+
+        results = await hybrid_search(
+            index,
+            HybridQuery(
+                text="running",
+                text_field_name="body_fts",
+                vector=[1.0] + [0.0] * (DIMENSIONS - 1),
+                vector_field_name="embedding",
+                combination_method="LINEAR",
+                linear_alpha=0.5,
+                num_results=1,
+            ),
+        )
+
+        assert isinstance(results, list) and results
+
 
 _SYNC_LOOP = None
 

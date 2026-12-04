@@ -5,7 +5,13 @@ import asyncio
 
 import pytest
 
-from aredis_om.checks import check_for_command, clear_command_cache
+from aredis_om.checks import (
+    _read_config,
+    check_for_command,
+    clear_command_cache,
+    has_redis_json,
+    has_redisearch,
+)
 
 
 def py_test_mark_asyncio(f):
@@ -103,3 +109,31 @@ async def test_check_for_command_different_conns_not_shared():
     # Each conn should have its own call
     assert len(conn1.calls) == 1
     assert len(conn2.calls) == 1
+
+
+@py_test_mark_asyncio
+async def test_read_config_dict_reply_without_requested_key_returns_none():
+    conn = FakeConn(responses={"tls-cluster": {"other": "x"}})
+    assert await _read_config(conn, "tls-cluster") is None
+
+
+@py_test_mark_asyncio
+async def test_has_redis_json_probes_the_default_connection(monkeypatch):
+    import aredis_om.checks as checks_module
+
+    default = FakeConn(responses={"json.set": [True]})
+    monkeypatch.setattr(checks_module, "get_redis_connection", lambda: default)
+    clear_command_cache()
+    assert await has_redis_json() is True
+    assert default.calls == [("command", "info", "json.set")]
+
+
+@py_test_mark_asyncio
+async def test_has_redisearch_probes_the_default_connection(monkeypatch):
+    import aredis_om.checks as checks_module
+
+    default = FakeConn(responses={"ft.search": [None]})
+    monkeypatch.setattr(checks_module, "get_redis_connection", lambda: default)
+    clear_command_cache()
+    assert await has_redisearch() is False
+    assert default.calls == [("command", "info", "ft.search")]

@@ -12,7 +12,14 @@ nothing or whether the *parser* dropped data.
 
 import pytest
 
-from aredis_om.hotkeys import HotKeysSnapshot, _parse_snapshot
+from aredis_om.hotkeys import (
+    HotKeysSnapshot,
+    _num,
+    _parse_snapshot,
+    _str,
+    has_hotkeys,
+    hotkeys_start,
+)
 
 
 def _resp2_flat() -> list:
@@ -126,3 +133,83 @@ def test_parse_empty_reply_returns_default(empty):
     assert snap.tracking_active is False
     assert snap.top_by_cpu == []
     assert snap.top_by_net == []
+
+
+class _FakeDb:
+    def __init__(self, *, return_value=None, side_effect=None):
+        self.calls = []
+        self._return_value = return_value
+        self._side_effect = side_effect
+
+    async def execute_command(self, *args):
+        self.calls.append(args)
+        if self._side_effect is not None:
+            raise self._side_effect
+        return self._return_value
+
+
+def py_test_mark_asyncio(f):
+    return pytest.mark.asyncio(f)
+
+
+class TestSnapshotRepr:
+    def test_includes_totals_and_section_sizes(self):
+        snap = HotKeysSnapshot(
+            tracking_active=True,
+            total_cpu_user_ms=3,
+            total_cpu_sys_ms=4,
+            total_net_bytes=9,
+            top_by_cpu=[("k", 1)],
+            top_by_net=[("k", 2)],
+        )
+        assert repr(snap) == (
+            "HotKeysSnapshot(active=True, cpu_ms=7, net_bytes=9, "
+            "top_by_cpu=1, top_by_net=1)"
+        )
+
+
+class TestScalarHelpers:
+    def test_str_decodes_bytes(self):
+        assert _str(b"cpu") == "cpu"
+
+    def test_num_decodes_bytes(self):
+        assert _num(b"42") == 42
+
+
+class TestHotkeysStartArgs:
+    @py_test_mark_asyncio
+    async def test_slots_restrict_sampling(self):
+        db = _FakeDb()
+        assert (
+            await hotkeys_start(
+                db, metrics=["cpu", "net"], top_k=5, duration_seconds=2, sample_ratio=3, slots=[0, 1]
+            )
+            is True
+        )
+        assert db.calls == [
+            (
+                "HOTKEYS",
+                "START",
+                "METRICS",
+                2,
+                "CPU",
+                "NET",
+                "COUNT",
+                5,
+                "DURATION",
+                2,
+                "SAMPLE",
+                3,
+                "SLOTS",
+                2,
+                0,
+                1,
+            )
+        ]
+
+
+class TestHasHotkeys:
+    @py_test_mark_asyncio
+    async def test_false_when_probe_raises(self):
+        db = _FakeDb(side_effect=RuntimeError("connection refused"))
+        assert await has_hotkeys(db) is False

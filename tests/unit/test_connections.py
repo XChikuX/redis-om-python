@@ -2,12 +2,17 @@
 """Tests for aredis_om.connections – get_redis_connection."""
 
 import os
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from aredis_om import connections as connections_module
-from aredis_om.connections import _strip_cluster_param, get_redis_connection
+from aredis_om.connections import (
+    _strip_cluster_param,
+    get_redis_connection,
+    protocol_version,
+)
 
 
 class TestGetRedisConnection:
@@ -95,3 +100,52 @@ class TestGetRedisConnection:
         # Default redis-py host/port
         assert conn.connection_pool.connection_kwargs["host"] == "localhost"
         assert conn.connection_pool.connection_kwargs["port"] == 6379
+
+    def test_cluster_from_startup_nodes_without_url(self, monkeypatch):
+        sentinel = object()
+        calls = {}
+
+        def fake_cluster(**kwargs):
+            calls["kwargs"] = kwargs
+            return sentinel
+
+        monkeypatch.setattr(connections_module.redis, "RedisCluster", fake_cluster)
+        conn = get_redis_connection(startup_nodes=[{"host": "127.0.0.1", "port": "7001"}])
+        assert conn is sentinel
+        assert calls["kwargs"]["decode_responses"] is True
+        assert calls["kwargs"]["startup_nodes"] == [
+            {"host": "127.0.0.1", "port": "7001"}
+        ]
+
+
+class TestProtocolVersion:
+    def test_prefers_the_pool_negotiated_protocol(self):
+        pool = SimpleNamespace(get_protocol=lambda: "3")
+        assert protocol_version(SimpleNamespace(connection_pool=pool)) == 3
+
+    def test_unusable_pool_value_falls_back_to_the_made_connection(self):
+        pool = SimpleNamespace(
+            get_protocol=lambda: None, make_connection=lambda: SimpleNamespace(protocol=2)
+        )
+        assert protocol_version(SimpleNamespace(connection_pool=pool)) == 2
+
+    def test_failing_make_connection_defaults_to_resp2(self):
+        def boom():
+            raise RuntimeError("no socket")
+
+        conn = SimpleNamespace(
+            connection_pool=SimpleNamespace(make_connection=boom),
+            get_connection_kwargs=None,
+        )
+        assert protocol_version(conn) == 2
+
+    def test_cluster_kwargs_report_the_configured_protocol(self):
+        conn = SimpleNamespace(get_connection_kwargs=lambda: {"protocol": "3"})
+        assert protocol_version(conn) == 3
+
+    def test_cluster_kwargs_without_protocol_default_to_resp2(self):
+        conn = SimpleNamespace(get_connection_kwargs=lambda: {})
+        assert protocol_version(conn) == 2
+
+    def test_client_without_pool_or_kwargs_defaults_to_resp2(self):
+        assert protocol_version(object()) == 2

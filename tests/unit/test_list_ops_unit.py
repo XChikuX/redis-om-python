@@ -144,3 +144,11 @@ class TestHasLmovem:
     async def test_unsupported_error(self):
         db = _FakeDb(side_effect=TypeError("unknown command"))
         assert await has_lmovem(db) is False
+
+
+class TestBuildArgsValidation:
+    def test_invalid_whereto_is_rejected(self):
+        with pytest.raises(ValueError, match="whereto"):
+            _build_lmovem_args(
+                "LMOVEM", "src", "dst", "LEFT", "SIDEWAYS", None, None, None
+            )

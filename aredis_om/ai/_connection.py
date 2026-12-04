@@ -210,6 +210,10 @@ def _standalone_sync_twin(async_client: Any) -> redis.Redis:
     options untouched.
     """
     kwargs = dict(async_client.connection_pool.connection_kwargs)
+    retry = kwargs.get("retry")
+    if retry is not None and type(retry).__module__.startswith("redis.asyncio"):
+        # An async Retry returns un-awaited coroutines in a sync connection.
+        kwargs.pop("retry", None)
     if _redisvl_native_resp3_shapes(async_client):
         kwargs = _redisvl_clone_kwargs(kwargs, redis.Redis.__init__)
     else:

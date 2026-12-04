@@ -70,6 +70,21 @@ class TestConfigConversion:
             assert kwargs["include_commands"] == ["GET"]
             assert kwargs["hide_pubsub_channel_names"] is True
 
+    def test_config_maps_exclusions_and_stream_hiding(self):
+        with (
+            mock.patch("redis.observability.OTelConfig") as mock_config_cls,
+            mock.patch("redis.observability.MetricGroup"),
+        ):
+            mock_config_cls.return_value = mock.sentinel.config
+
+            config = ObservabilityConfig(
+                exclude_commands=["DEBUG"], hide_stream_names=True
+            )
+
+            assert _to_otel_config(config) is mock.sentinel.config
+            _, kwargs = mock_config_cls.call_args
+            assert kwargs == {"exclude_commands": ["DEBUG"], "hide_stream_names": True}
+
 
 class TestEnableDisableLifecycle:
     def test_enable_calls_init(self):
