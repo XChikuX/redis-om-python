@@ -581,13 +581,17 @@ class RedisLifecycle:
     async def reset_connections(self) -> None:
         """Close owned pools and forget every built client.
 
-        Borrowed clients stay registered. Call this when the event loop or
-        process changes and you own the pools.
+        Borrowed clients stay registered unless ``close_on_exit`` closed
+        them; a closed borrowed client must be registered again before use.
+        Call this when the event loop or process changes and you own the
+        pools.
         """
         stale: list = []
         with self._lock:
             for entry in self._entries.values():
                 if entry.client is None:
+                    continue
+                if entry.borrowed and not entry.close_on_exit:
                     continue
                 if entry.close_on_exit:
                     stale.append(entry.client)
@@ -660,7 +664,10 @@ class RedisLifecycle:
 
     def _build(self, entry: _Entry, loop: Optional[Any]) -> Any:
         if entry.borrowed:
-            return entry.client
+            raise _error(
+                f"The borrowed '{entry.alias}' client was closed; register a "
+                f"fresh client with lifecycle.register('{entry.alias}', client)."
+            )
         assert entry.config is not None
         config = entry.config
         kwargs = config.connection_kwargs()
