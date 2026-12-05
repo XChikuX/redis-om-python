@@ -629,6 +629,11 @@ results = await Document.find(
 OR expressions are wrapped in parentheses automatically so the KNN
 clause applies to the whole filter, not just the last term.
 
+Chaining preserves the KNN clause: `.sort_by(...)` (including the KNN
+score field), `.page(...)`, and cursor pagination all keep the vector
+query. Sorting by the synthesized score field is allowed — `knn` is
+carried through every `FindQuery` copy.
+
 ## Boolean values
 
 `HashModel` cannot store boolean fields, but `JsonModel` can. Store

@@ -11,7 +11,7 @@ Where Valkey differs at the wire level, a shim inside pyredis-om adapts the
 reply so the existing code path keeps working.
 
 This page documents what was verified against a live
-`valkey/valkey-bundle:alpine` container (valkey **9.2.1**, valkey-search
+`valkey/valkey-bundle:9.2.0-alpine` container (valkey **9.2.0**, valkey-search
 **1.3.0**, valkey-json **1.1.0**, redis-py **8.1.0**, redisvl **0.32.0**), and
 the gaps that remain server-side.
 
@@ -160,12 +160,18 @@ tests_sync  1619 passed, 565 skipped, 1 xfailed
 
 ## Docker image notes
 
-- **`valkey/valkey-bundle:alpine`** is the correct image: it bundles
-  valkey-search, valkey-json, valkey-bloom, valkey-ldap, and lua. When the
-  bundle tag lags a server release (e.g. valkey 9.2.1), build it locally:
-  `FROM valkey/valkey:<version>-alpine`, `apk add libstdc++`, then copy
-  `bundle-docker-entrypoint.sh` and `/usr/lib/valkey/*.so` from the bundle
-  image.
+- **`valkey/valkey-bundle`** is the correct image family: it bundles
+  valkey-search, valkey-json, valkey-bloom, valkey-ldap, and lua. The repo
+  tracks the floating `valkey/valkey-bundle:alpine` tag, so the suite runs
+  against the newest bundle release. It currently resolves to valkey 9.2.0
+  (valkey-search 1.3.0) — the same image as the explicit
+  `valkey/valkey-bundle:9.2.0-alpine` tag.
+- The bundle tags can lag core releases — valkey 9.2.1 shipped as
+  `valkey/valkey:9.2.1-alpine` (core, no modules) before a matching bundle
+  tag existed, so a new core release may not be testable until the bundle
+  catches up. Because the tracked tag floats, a republish can change the
+  server under the suite; pin `valkey/valkey-bundle:9.2.0-alpine` explicitly
+  when you need a reproducible server.
 - `valkey/valkey:9-alpine` works for HashModel CRUD without search/JSON.
 
 ## Related

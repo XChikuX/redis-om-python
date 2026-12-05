@@ -19,7 +19,7 @@ help:
 	@echo "  format      reformat code"
 	@echo "  test        run async tests against redis:8-alpine"
 	@echo "  test_full   run async + sync tests against redis:8-alpine"
-	@echo "  test_oss    run async tests against redis:latest (OSS)"
+	@echo "  test_oss    run async tests against the Valkey bundle (port 6381)"
 	@echo "  benchmark   run benchmark suite under CodSpeed (local validation)"
 	@echo "  shell       open a uv shell"
 	@echo "  redis       start a Redis instance with Docker"
@@ -83,9 +83,9 @@ test_full: $(INSTALL_STAMP) sync redis
 
 .PHONY: test_oss
 test_oss: $(INSTALL_STAMP) sync redis
-	# Specifically tests against a local OSS Redis instance via
-	# docker-compose.yml. Do not use this for CI testing, where we should
-	# instead have a matrix of Docker images.
+	# Runs the async suite against the second Compose service (port 6381),
+	# which is the Valkey bundle image. Do not use this for CI testing,
+	# where we should instead have a matrix of Docker images.
 	REDIS_OM_URL=redis://localhost:6381?decode_responses=True $(UV) run pytest -n auto -vv ./tests/ --cov-report term-missing --cov $(NAME)
 
 
@@ -142,7 +142,7 @@ redis_cluster:
 	else \
 		echo "Bootstrapping Redis Cluster topology..."; \
 		logfile=$$(mktemp); \
-		for backoff in 2 4 8 0; do \
+		for backoff in 2 4 8 16 16 16 16 0; do \
 			sleep "$$backoff"; \
 			if docker exec redis-cluster-7001 redis-cli --cluster create \
 				host.docker.internal:7001 host.docker.internal:7002 host.docker.internal:7003 \
@@ -176,9 +176,9 @@ redis_cluster:
 
 .PHONY: test_cluster
 test_cluster: $(INSTALL_STAMP) sync redis redis_cluster
-	REDIS_OM_URL=$(REDIS_OM_URL) $(UV) run pytest -vv ./tests/test_cluster_*.py --cov-report term-missing --cov $(NAME)
+	REDIS_OM_CLUSTER_REQUIRED=1 REDIS_OM_URL=$(REDIS_OM_URL) $(UV) run pytest -vv ./tests/test_cluster_*.py --cov-report term-missing --cov $(NAME)
 	if ls tests_sync/test_cluster_*.py >/dev/null 2>&1; then \
-		REDIS_OM_URL=$(REDIS_OM_URL) $(UV) run pytest -vv ./tests_sync/test_cluster_*.py --cov-append --cov-report term-missing --cov $(SYNC_NAME); \
+		REDIS_OM_CLUSTER_REQUIRED=1 REDIS_OM_URL=$(REDIS_OM_URL) $(UV) run pytest -vv ./tests_sync/test_cluster_*.py --cov-append --cov-report term-missing --cov $(SYNC_NAME); \
 	fi
 	$(CLUSTER_COMPOSE) down
 	$(DOCKER_COMPOSE) down

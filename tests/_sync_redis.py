@@ -55,3 +55,13 @@ def has_redisearch():
     if has_redis_json():
         return True
     return has_command("ft.search", os.environ.get("REDIS_OM_URL"))
+
+
+def cluster_required() -> bool:
+    """True when a missing cluster must abort the run instead of skipping.
+
+    ``make test_cluster`` sets ``REDIS_OM_CLUSTER_REQUIRED=1`` so an
+    unreachable cluster fails the run; without it every live-cluster test
+    reports a green skip.
+    """
+    return os.environ.get("REDIS_OM_CLUSTER_REQUIRED") == "1"

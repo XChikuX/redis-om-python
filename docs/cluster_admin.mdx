@@ -1,46 +1,36 @@
 ---
 title: Cluster Admin (CLUSTER SLOT-STATS, CLUSTER MIGRATION)
-description: Per-slot observability and migration introspection for Redis 8.2+ clusters.
+description: Per-slot observability and atomic slot migration for Redis clusters.
 ---
 
-# Cluster Admin (Redis 8.2+)
+# Cluster Admin
 
-Redis 8.2 added two long-awaited cluster-operations commands:
+Two cluster-operations commands are wrapped by `ClusterAdmin`:
 
-- **`CLUSTER SLOT-STATS`** — per-slot CPU, network, and key counters.
-  Useful for "which shard is hottest?" troubleshooting and capacity
-  planning.
-- **`CLUSTER MIGRATION`** — start/stop/status introspection for slot
-  migrations, exposed as a structured subcommand tree (instead of the
-  historical `MIGRATE` / `CLUSTER SETSLOT` dance).
+- **`CLUSTER SLOT-STATS`** (Redis 8.2+) — per-slot counters for the slots a
+  shard owns. Useful for "which shard is hottest?" troubleshooting and
+  capacity planning.
+- **`CLUSTER MIGRATION`** (Redis 8.4+) — start, monitor and cancel atomic slot
+  migrations (`IMPORT` / `STATUS` / `CANCEL`).
 
-Both commands require the server to be in cluster mode (they return
-"This instance has cluster support disabled" on standalone instances).
-The wrapper exposes capability probes so you can branch caller code.
+Both require cluster mode; on a standalone server they raise
+`ResponseError: This instance has cluster support disabled`. The wrapper
+exposes capability probes so caller code can degrade gracefully.
 
-> **Server requirement**: Redis 8.2+ running in cluster mode.
+> **Server requirement**: a Redis cluster. `SLOT-STATS` needs 8.2+,
+> `MIGRATION` needs 8.4+.
 
 ```python
-import asyncio
 from aredis_om import ClusterAdmin, get_redis_connection
 
+db = get_redis_connection(url="redis://localhost:7001?cluster=true")
+admin = ClusterAdmin(db)
 
-async def main():
-    db = get_redis_connection()
-    admin = ClusterAdmin(db)
-
-    if not await admin.is_cluster_mode():
-        print("not running on a cluster")
-        return
-
-    # Top 5 slots by CPU time.
-    stats = await admin.slot_stats(order_by="cpu-usec", desc=True, limit=5)
-    for s in stats:
-        print(f"slot {s.get('slot')}: cpu={s.get('cpu-usec')}us, "
-              f"keys={s.get('keys')}")
-
-
-asyncio.run(main())
+if not await admin.is_cluster_mode():
+    print("not running on a cluster")
+else:
+    for s in await admin.slot_stats(order_by="key-count", desc=True, limit=5):
+        print(f"slot {s['slot']} on {s['node']}: {s['key-count']} keys")
 ```
 
 The class is also available from the sync mirror
@@ -48,85 +38,103 @@ The class is also available from the sync mirror
 
 ## CLUSTER SLOT-STATS
 
-`slot_stats()` returns per-slot metrics as a list of dicts.
+`slot_stats()` returns one dict per slot.
 
 ### Arguments
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `order_by` | `str` or `None` | Field name to sort by (e.g. `"cpu-usec"`). |
-| `desc` | `bool` | Sort descending. Default False. |
-| `limit` | `int` or `None` | Cap on returned slots. |
-| `slot_range` | `(int, int)` or `None` | Restrict to a `(start, end)` slot range. |
+| `order_by` | `str` or `None` | Metric to sort by, cluster-wide. |
+| `desc` | `bool` | Sort descending. Only used with `order_by`. |
+| `limit` | `int` or `None` | Keep at most `n` slots. Only used with `order_by`. |
+| `slot_range` | `(int, int)` or `None` | Inclusive `(start, end)` slot range. |
 
-### Common field names returned by the server
+The server grammar is `CLUSTER SLOT-STATS <SLOTSRANGE s e | ORDERBY metric
+[LIMIT n] [ASC|DESC]>`, so exactly one of `order_by` / `slot_range` is
+required; passing both raises `ValueError`, as does passing neither.
+
+### Returned fields
+
+Each row has `slot`, `node` (the primary that answered; `None` on a
+standalone client) plus the server's counters:
 
 | Field | Description |
 | --- | --- |
-| `slot` | Slot number (0–16383). |
-| `cpu-usec` | CPU time consumed by traffic to this slot (µs). |
-| `network-bytes-in` | Incoming network bytes. |
-| `network-bytes-out` | Outgoing network bytes. |
-| `keys` | Number of keys in the slot. |
-| `read-commands` | Number of read commands processed. |
-| `write-commands` | Number of write commands processed. |
+| `key-count` | Keys in the slot. Always present. |
+| `cpu-usec` | CPU time spent on the slot (µs). |
+| `memory-bytes` | Bytes allocated by the slot. |
+| `network-bytes-in` | Inbound bytes. |
+| `network-bytes-out` | Outbound bytes. |
 
-The exact set of fields may vary across Redis versions; consult the
-[release notes][1] for your target version.
-
-[1]: https://redis.io/docs/latest/operate/oss_and_stack/stack-with-enterprise/release-notes/redisce/redisos-8.2-release-notes/
+Only `key-count` is populated unless the server started with
+`cluster-slot-stats-enabled yes`. Sorting by any other metric on a default
+config raises `ResponseError: Unrecognized sort metric for ORDERBY` — enable
+the directive in `redis.conf` to use them.
 
 ### Examples
 
 ```python
-# Top 10 hottest slots by CPU.
-hot = await admin.slot_stats(order_by="cpu-usec", desc=True, limit=10)
+# Top 10 slots by key count, cluster-wide.
+hot = await admin.slot_stats(order_by="key-count", desc=True, limit=10)
 
 # Only slots 0..1000.
 subset = await admin.slot_stats(slot_range=(0, 1000))
-
-# All slots, sorted by key count.
-by_keys = await admin.slot_stats(order_by="keys", desc=True)
 ```
 
 ## CLUSTER MIGRATION
 
-The `MIGRATION` subcommand tree exposes structured introspection and
-control over slot migrations.
+`CLUSTER MIGRATION` manages atomic slot migrations. Tasks are addressed by the
+id returned from `IMPORT`.
 
 | Method | Server command |
 | --- | --- |
-| `await admin.migration_status()` | `CLUSTER MIGRATION STATUS` |
-| `await admin.migration_start(slots=None)` | `CLUSTER MIGRATION START [SLOTS ...]` |
-| `await admin.migration_stop()` | `CLUSTER MIGRATION STOP` |
-| `await admin.migration_abort()` | `CLUSTER MIGRATION ABORT` |
-| `await admin.migration_log(count=10)` | `CLUSTER MIGRATION LOG [count]` |
+| `await admin.migration_import(start, end, *more, node=None)` | `CLUSTER MIGRATION IMPORT s e [s e ...]` |
+| `await admin.migration_status(task_id=None, all=False)` | `CLUSTER MIGRATION STATUS [ID <task-id> \| ALL]` |
+| `await admin.migration_cancel(task_id=None, all=False)` | `CLUSTER MIGRATION CANCEL [ID <task-id> \| ALL]` |
 
 ```python
-status = await admin.migration_status()
-# → {"state": "none"}  (or a richer dict when migrating)
-
-await admin.migration_start(slots=[100, 200])
-# ...
-await admin.migration_stop()
+task_id = await admin.migration_import(100, 199)   # move slots 100-199
+task = (await admin.migration_status(task_id=task_id))[0]
+print(task["state"])          # "in_progress" / "completed"
+await admin.migration_cancel(task_id=task_id)      # or all=True
 ```
+
+`IMPORT` runs on the **destination** node. Pass `node=<ClusterNode>` to choose
+it; when omitted, the first primary that does not own `start` is used. Calling
+it on the current owner raises `ResponseError: this node is already the owner
+of the slot range`.
+
+`migration_status()` returns a list of task dicts. Each task carries `id`,
+`slots`, `source`, `dest`, `operation` (`import` on the destination,
+`migrate` on the source), `state`, `last_error`, `retries`, `create_time`,
+`start_time`, `end_time`, `write_pause_ms`, `phase` and progress counters.
+
+## Routing on a cluster client
+
+Neither command carries a key, so redis-py cannot route it by slot, and both
+are absent from redis-py's `CLUSTER` routing table: calling
+`db.execute_command("CLUSTER", "SLOT-STATS", ...)` on a `RedisCluster`
+raises `RedisClusterException: No way to dispatch this command to Redis
+Cluster. Missing key.` `ClusterAdmin` therefore addresses explicit nodes
+(`target_nodes=[node]`), which bypasses slot routing, and fans
+`slot_stats()` out to every primary so the result is cluster-wide.
+
+An async `RedisCluster` connects lazily, so `ClusterAdmin` initializes the
+client before any node lookup.
 
 ## Capability probes
 
 ```python
-from aredis_om import (
-    is_cluster_mode,
-    has_slot_stats,
-    has_migration,
-)
+from aredis_om import has_migration, has_slot_stats, is_cluster_mode
 
 if await is_cluster_mode(db) and await has_slot_stats(db):
-    stats = await ClusterAdmin(db).slot_stats()
+    stats = await ClusterAdmin(db).slot_stats(slot_range=(0, 100))
 ```
 
-`is_cluster_mode()` runs `CLUSTER INFO`; the slot-stats / migration
-probes probe the specific command. Use these to gracefully degrade
-when the server is standalone or older than 8.2.
+`is_cluster_mode()` runs `CLUSTER INFO`; `has_slot_stats()` probes
+`CLUSTER SLOT-STATS SLOTSRANGE 0 0` and `has_migration()` probes
+`CLUSTER MIGRATION STATUS ALL`. The probes send real, valid commands — a bare
+`CLUSTER SLOT-STATS` is an arity error on the server.
 
 ## API reference
 
@@ -134,15 +142,13 @@ when the server is standalone or older than 8.2.
 
 | Method | Returns | Command |
 | --- | --- | --- |
-| `await admin.slot_stats(*, order_by=None, desc=False, limit=None, slot_range=None)` | `list[dict]` | `CLUSTER SLOT-STATS [...]` |
-| `await admin.migration_status()` | `dict` or `None` | `CLUSTER MIGRATION STATUS` |
-| `await admin.migration_start(*, slots=None)` | `bool` | `CLUSTER MIGRATION START [SLOTS ...]` |
-| `await admin.migration_stop()` | `bool` | `CLUSTER MIGRATION STOP` |
-| `await admin.migration_abort()` | `bool` | `CLUSTER MIGRATION ABORT` |
-| `await admin.migration_log(count=10)` | `list` | `CLUSTER MIGRATION LOG [count]` |
+| `await admin.slot_stats(*, order_by=None, desc=False, limit=None, slot_range=None)` | `list[dict]` | `CLUSTER SLOT-STATS [...]` on all primaries |
+| `await admin.migration_import(start, end, *more, node=None)` | `str` (task id) | `CLUSTER MIGRATION IMPORT [...]` |
+| `await admin.migration_status(task_id=None, *, all=False)` | `list[dict]` | `CLUSTER MIGRATION STATUS [...]` |
+| `await admin.migration_cancel(task_id=None, *, all=False)` | `int` | `CLUSTER MIGRATION CANCEL [...]` |
 | `await admin.is_cluster_mode()` | `bool` | `CLUSTER INFO` |
 | `await admin.has_slot_stats()` | `bool` | probes `CLUSTER SLOT-STATS` |
-| `await admin.has_migration()` | `bool` | probes `CLUSTER MIGRATION STATUS` |
+| `await admin.has_migration()` | `bool` | probes `CLUSTER MIGRATION STATUS ALL` |
 
 ### Module-level helpers
 
@@ -151,10 +157,11 @@ convenience functions when you don't need a class instance.
 
 ## Full source
 
-See [`aredis_om/model/cluster_admin.py`][source] for the implementation
-and [`tests/test_cluster_admin.py`][tests] for the test suite
-(4 tests; 1 runs on standalone, 3 require cluster mode and skip
-otherwise).
+See [`aredis_om/model/cluster_admin.py`][source] for the implementation,
+[`tests/test_cluster_admin.py`][tests] for the live-cluster suite and
+[`tests/unit/test_cluster_admin_unit.py`][unit] for the offline parser,
+routing and argument-assembly tests.
 
 [source]: https://github.com/XChikuX/redis-om-python/blob/main/aredis_om/model/cluster_admin.py
 [tests]: https://github.com/XChikuX/redis-om-python/blob/main/tests/test_cluster_admin.py
+[unit]: https://github.com/XChikuX/redis-om-python/blob/main/tests/unit/test_cluster_admin_unit.py

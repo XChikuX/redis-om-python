@@ -119,6 +119,12 @@ POST_SYNC_FIXES = {
         "import redis.asyncio as aioredis": "import redis as aioredis",
         "conn.aclose()": "conn.close()",
     },
+    # ClusterAdmin integration tests build ``redis.asyncio`` clients and close
+    # them with ``aclose()``; same per-file fixes as the other cluster files.
+    "tests_sync/test_cluster_admin.py": {
+        "import redis.asyncio as aioredis": "import redis as aioredis",
+        "conn.aclose()": "conn.close()",
+    },
     # Migrator edge-case tests build their own ``redis.asyncio`` client in
     # the ``conn`` fixture.  The sync mirror must use the sync client so
     # that ``conn.ft(...).info`` and ``execute_command`` mocks are called

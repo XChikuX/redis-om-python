@@ -347,6 +347,13 @@ namespace** derived from the `name` you pass and refuses to reuse a
 model's OM index name. redisvl stays optional — importing the package is
 free; helpers raise a friendly `ImportError` on call when it's missing.
 
+When `Meta.database` is an async client, the helpers derive a **sync twin**
+from its connection settings (same host, credentials, and
+`decode_responses`). The async client's `redis.asyncio` `Retry` object is
+never copied into the twin — it would return un-awaited coroutines inside
+a sync connection — and the protocol is normalized to the shape redisvl
+parses (see [RESP2 / RESP3 connections](#resp2--resp3-connections)).
+
 ### Semantic LLM cache
 
 Cache prompt/response pairs and retrieve them by semantic similarity:

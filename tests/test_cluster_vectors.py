@@ -31,6 +31,7 @@ from aredis_om import (
 )
 from aredis_om.model.model import model_registry
 
+from ._sync_redis import cluster_required
 from .conftest import py_test_mark_asyncio
 
 # Shares the cluster with test_cluster_operations.py: same xdist group so
@@ -54,6 +55,12 @@ def cluster_available():
 
 
 if not cluster_available():
+    if cluster_required():
+        pytest.exit(
+            "Redis cluster not available on port 7001 but "
+            "REDIS_OM_CLUSTER_REQUIRED is set",
+            returncode=1,
+        )
     pytestmark = pytest.mark.skip(reason="Redis cluster not available on port 7001")
 
 

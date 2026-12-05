@@ -20,6 +20,7 @@ from aredis_om.checks import (
     clear_cluster_bus_cache,
 )
 
+from ._sync_redis import cluster_required
 from .conftest import py_test_mark_asyncio
 
 # Cluster integration tests share the 6-node cluster with the other
@@ -42,6 +43,13 @@ def cluster_available():
         return True
     except Exception:
         return False
+
+
+if not cluster_available() and cluster_required():
+    pytest.exit(
+        "Redis cluster not available on port 7001 but REDIS_OM_CLUSTER_REQUIRED is set",
+        returncode=1,
+    )
 
 
 # ── Fake cluster client (unit tests; no I/O) ──────────────────────────

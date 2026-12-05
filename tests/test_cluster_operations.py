@@ -103,7 +103,18 @@ def single_instance_available():
         return False
 
 
+def cluster_required() -> bool:
+    """True when a missing cluster must abort the run instead of skipping."""
+    return os.environ.get("REDIS_OM_CLUSTER_REQUIRED") == "1"
+
+
 if not cluster_available():
+    if cluster_required():
+        pytest.exit(
+            "Redis cluster not available on port 7001 but "
+            "REDIS_OM_CLUSTER_REQUIRED is set",
+            returncode=1,
+        )
     pytestmark = pytest.mark.skip(reason="Redis cluster not available on port 7001")
 
 # ── Benchmark Results Storage ─────────────────────────────────────────
@@ -328,18 +339,13 @@ def make_full_hash(FullHash, i: int):
     )
 
 
-def check_slowdown(name: str, cluster_time: float):
-    """Compare cluster time vs single instance. Mark pass/fail."""
-    single_time = SINGLE_BENCHMARKS.get(name)
-    if single_time is None or single_time == 0:
-        return True, "N/A (no single-instance baseline)"
-    ratio = cluster_time / single_time
-    passed = ratio <= ACCEPTABLE_SLOWDOWN_FACTOR
-    status = "PASS" if passed else "FAIL"
-    return (
-        passed,
-        f"{status} ({ratio:.1f}x slowdown, limit: {ACCEPTABLE_SLOWDOWN_FACTOR}x)",
-    )
+async def _drop_index(conn, index_name: str, *, dd: bool = False) -> None:
+    """Drop a test index on every primary; never mask a test failure with it."""
+    args = ["FT.DROPINDEX", index_name] + (["DD"] if dd else [])
+    try:
+        await conn.execute_command(*args, target_nodes=aioredis.RedisCluster.PRIMARIES)
+    except Exception as exc:
+        print(f"warning: could not drop {index_name}: {exc}")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -374,15 +380,17 @@ async def test_cluster_has_3_replicas(cluster_conn):
 async def test_cluster_all_slots_covered(cluster_conn):
     """Verify all 16384 hash slots are assigned."""
     info = await cluster_conn.cluster_info()
-    # cluster_info returns dict with possible per-node entries
-    if isinstance(info, dict):
-        # In cluster mode, info might have per-node entries
-        slots = info.get("cluster_slots_ok", info.get("cluster_slots_assigned", 0))
+    # redis-py returns the raw ``CLUSTER INFO`` text; some versions/callbacks
+    # hand back a dict, occasionally keyed per node.
+    if isinstance(info, str):
+        fields = dict(line.split(":", 1) for line in info.splitlines() if ":" in line)
+        assert int(fields["cluster_slots_ok"]) == 16384
+        assert int(fields["cluster_slots_assigned"]) == 16384
+    else:
+        slots = info.get("cluster_slots_ok", info.get("cluster_slots_assigned"))
+        assert slots is not None, f"no slot count in CLUSTER INFO reply: {info!r}"
         if isinstance(slots, dict):
-            # Per-node response - check any node
-            for v in slots.values():
-                assert int(v) == 16384
-                break
+            assert all(int(v) == 16384 for v in slots.values())
         else:
             assert int(slots) == 16384
 
@@ -484,15 +492,7 @@ async def test_direct_cluster_search_index(cluster_conn):
     assert results.total >= 1
 
     # Cleanup
-    try:
-        await cluster_conn.execute_command(
-            "FT.DROPINDEX",
-            idx_name,
-            "DD",
-            target_nodes=aioredis.RedisCluster.PRIMARIES,
-        )
-    except Exception:
-        pass
+    await _drop_index(cluster_conn, idx_name, dd=True)
 
 
 @py_test_mark_asyncio
@@ -533,15 +533,7 @@ async def test_direct_cluster_geo_search(cluster_conn):
     assert results.total >= 1
 
     # Cleanup
-    try:
-        await cluster_conn.execute_command(
-            "FT.DROPINDEX",
-            idx_name,
-            "DD",
-            target_nodes=aioredis.RedisCluster.PRIMARIES,
-        )
-    except Exception:
-        pass
+    await _drop_index(cluster_conn, idx_name, dd=True)
 
 
 @py_test_mark_asyncio
@@ -1825,7 +1817,13 @@ async def test_cluster_migration_schema_change_recreates_index(cluster_conn):
 
 @py_test_mark_asyncio
 async def test_zzz_performance_comparison():
-    """Compare cluster vs single-instance performance and report."""
+    """Compare cluster vs single-instance performance and report.
+
+    Report-only: it depends on benchmarks recorded by other tests in this
+    module, so it skips (rather than fails) when run in isolation.
+    """
+    if not CLUSTER_BENCHMARKS:
+        pytest.skip("no cluster benchmarks recorded in this run")
     print("\n" + "=" * 100)
     print("CLUSTER PERFORMANCE RESULTS")
     print("=" * 100)
@@ -1869,7 +1867,3 @@ async def test_zzz_performance_comparison():
             f.write(
                 f"{name}\t{data['elapsed_s']}\t{data['ops']}\t{data['ops_per_sec']}\n"
             )
-
-    assert len(CLUSTER_BENCHMARKS) >= 15, (
-        f"Expected at least 15 cluster benchmarks, got {len(CLUSTER_BENCHMARKS)}"
-    )

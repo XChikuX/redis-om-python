@@ -130,7 +130,10 @@ async def reset_pools():
     await reset_connections()
 ```
 
-`reset_connections()` closes owned pools and leaves borrowed clients alone.
+`reset_connections()` closes owned pools. Borrowed clients stay registered
+unless they were registered with `close_on_exit=True` — those are closed and
+must be registered again before the next resolve, which otherwise raises a
+`RedisModelError` instead of returning a dead (or `None`) client.
 
 ## Sync mode
 
@@ -169,5 +172,5 @@ that outlives the lifespan fails loudly. Call `startup()` to restart it.
 | `lifecycle.client(alias)` | Resolve an alias directly |
 | `await lifecycle.startup()` | Activate and prepare pools |
 | `await lifecycle.shutdown()` | Close owned pools. Idempotent. |
-| `await lifecycle.reset_connections()` | Close owned pools, keep the lifecycle active |
+| `await lifecycle.reset_connections()` | Close owned pools (and `close_on_exit=True` borrowed clients), keep the lifecycle active |
 | `await reset_connections()` | Reset the active lifecycle. No-op when none is active. |

@@ -54,6 +54,7 @@ from aredis_om.model.migrations.migrator import (
 from aredis_om.model.model import model_registry
 from aredis_om.model.resp3_shim import ft_info
 
+from ._sync_redis import cluster_required
 from .conftest import py_test_mark_asyncio
 
 # All tests in this file share the same cluster + alias index name, so they
@@ -85,6 +86,12 @@ def cluster_available() -> bool:
 
 
 if not cluster_available():
+    if cluster_required():
+        pytest.exit(
+            "Redis cluster not available on port 7001 but "
+            "REDIS_OM_CLUSTER_REQUIRED is set",
+            returncode=1,
+        )
     pytestmark = pytest.mark.skip(reason="Redis cluster not available on port 7001")
 
 
