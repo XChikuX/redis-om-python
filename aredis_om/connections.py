@@ -144,3 +144,57 @@ def protocol_version(connection) -> int:
             return 2
 
     return 2
+
+
+async def _initialize_cluster(db) -> None:
+    """Make a cold cluster client's topology available.
+
+    The async ``RedisCluster`` connects on its first command and reports no
+    nodes until then; the sync client connects eagerly in ``__init__``.
+    """
+    initialize = getattr(db, "initialize", None)
+    if callable(initialize):
+        await initialize()
+
+
+async def cluster_nodes(db, primaries_only: bool = True) -> list:
+    """Target nodes of a cluster client; empty for standalone clients."""
+    name = "get_primaries" if primaries_only else "get_nodes"
+    if not callable(getattr(db, name, None)):
+        return []
+    await _initialize_cluster(db)
+    return list(getattr(db, name)())
+
+
+async def run_on_nodes(db, *args, primaries_only: bool = True) -> list:
+    """Run a keyless command on every cluster node, or once on standalone.
+
+    redis-py cannot route a keyless command that has no request policy
+    (``HOTKEYS``, ``CONFIG SET``) and raises ``RedisClusterException``. Node
+    state (per-shard sampling, per-node config) must be set on each node.
+    """
+    nodes = await cluster_nodes(db, primaries_only)
+    if not nodes:
+        return [await db.execute_command(*args)]
+    return [await db.execute_command(*args, target_nodes=[n]) for n in nodes]
+
+
+async def cursor_node_kwargs(db, node_name=None) -> dict:
+    """Keyword arguments that pin a cursor command to one cluster node.
+
+    A RediSearch cursor lives on the node that ran ``FT.AGGREGATE``. redis-py
+    routes ``FT.CURSOR`` to the nodes of the last aggregate on *that client*,
+    so a cursor restored from a token on another client cannot be read. An
+    explicit target makes every cursor command node-exact; standalone
+    clients get no keyword at all. An unknown ``node_name`` falls back to the
+    default node.
+    """
+    if not callable(getattr(db, "get_default_node", None)):
+        return {}
+    await _initialize_cluster(db)
+    node = None
+    if node_name:
+        get_node = getattr(db, "get_node", None)
+        if callable(get_node):
+            node = get_node(node_name=node_name)
+    return {"target_nodes": [node or db.get_default_node()]}

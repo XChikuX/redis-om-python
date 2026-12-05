@@ -73,6 +73,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..connections import run_on_nodes
+
 
 class KeyspaceEvents:
     """Constants for the keyspace notification flags.
@@ -272,11 +274,14 @@ async def enable_keyspace_events(db: Any, flags: str) -> bool:
         flags: A non-empty flag string (e.g. ``"Kgx"``). Pass ``""`` to
             disable notifications.
 
-    Returns ``True`` on success. The setting is server-global; reset it
-    explicitly when finished if you don't want to affect other clients
-    on the same server.
+    Returns ``True`` on success. The setting is per node: on a cluster it is
+    applied to every node, because each node only publishes the events it
+    executes. Reset it explicitly when finished if you don't want to affect
+    other clients on the same server.
     """
-    await db.execute_command("CONFIG", "SET", "notify-keyspace-events", flags)
+    await run_on_nodes(
+        db, "CONFIG", "SET", "notify-keyspace-events", flags, primaries_only=False
+    )
     return True
 
 

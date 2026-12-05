@@ -368,6 +368,32 @@ class TestSplitCursorResponseResp3:
         assert cursor_id == 0
         assert rows == []
 
+    @pytest.mark.parametrize("protocol", [None, 2, 3])
+    def test_wire_shape_wins_over_protocol_hint(self, protocol):
+        # RedisCluster reports protocol 2 while answering FT.AGGREGATE
+        # WITHCURSOR with RESP3 maps; the hint must not drop the rows.
+        raw = [
+            {
+                "total_results": 2,
+                "results": [
+                    {"extra_attributes": {"__key": "doc:1"}, "values": []},
+                    {"extra_attributes": {"__key": "doc:2"}, "values": []},
+                ],
+            },
+            12345,
+        ]
+        rows, cursor_id = split_cursor_response(raw, protocol=protocol)
+
+        assert cursor_id == 12345
+        assert rows == [["__key", "doc:1"], ["__key", "doc:2"]]
+
+    def test_resp2_rows_still_parse_with_resp3_hint(self):
+        raw = [[2, ["__key", "doc:1"], ["__key", "doc:2"]], 12345]
+        rows, cursor_id = split_cursor_response(raw, protocol=3)
+
+        assert cursor_id == 12345
+        assert rows == [["__key", "doc:1"], ["__key", "doc:2"]]
+
     def test_empty_response(self):
         rows, cursor_id = split_cursor_response(None, protocol=3)
         assert rows == []

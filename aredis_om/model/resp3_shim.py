@@ -441,8 +441,9 @@ def split_cursor_response(raw: Any, protocol: Optional[int] = None) -> Tuple[Any
         inner = raw
 
     if isinstance(inner, dict):
-        # RESP3 shape: dict with ``results``.
-        if protocol == 3 or (protocol is None and is_resp3_search_response(inner)):
+        # RESP3 shape: dict with ``results``. The wire shape wins over the
+        # ``protocol`` hint: RedisCluster reports 2 while answering with maps.
+        if is_resp3_search_response(inner):
             _, rows = split_search_response(inner, protocol=3, command="aggregate")
             return rows, cursor_id
 

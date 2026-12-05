@@ -125,6 +125,11 @@ POST_SYNC_FIXES = {
         "import redis.asyncio as aioredis": "import redis as aioredis",
         "conn.aclose()": "conn.close()",
     },
+    "tests_sync/test_cluster_features.py": {
+        "import redis.asyncio as aioredis": "import redis as aioredis",
+        "conn.aclose()": "conn.close()",
+        "other.aclose()": "other.close()",
+    },
     # Migrator edge-case tests build their own ``redis.asyncio`` client in
     # the ``conn`` fixture.  The sync mirror must use the sync client so
     # that ``conn.ft(...).info`` and ``execute_command`` mocks are called
@@ -287,9 +292,18 @@ def _fix_asyncio_sleep(content: str) -> str:
       iterables are executed in sync mode.
     - Removes `import asyncio` and any associated `try/except` guards if
       no `asyncio` references remain.
+    - Adds `import time` when the rewrite introduced `time.sleep(...)`.
     """
     if "asyncio.sleep(" in content:
         content = content.replace("asyncio.sleep(", "time.sleep(")
+        if not re.search(r"^\s*import time\s*$", content, flags=re.MULTILINE):
+            content = re.sub(
+                r"^(import \w+)",
+                r"import time\n\1",
+                content,
+                count=1,
+                flags=re.MULTILINE,
+            )
 
     if "asyncio.gather(" in content:
         # Uses a balanced-paren scan to correctly identify the

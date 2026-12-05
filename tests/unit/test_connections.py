@@ -1,6 +1,7 @@
 # type: ignore
 """Tests for aredis_om.connections – get_redis_connection."""
 
+import functools
 import os
 from types import SimpleNamespace
 from unittest import mock
@@ -10,9 +11,23 @@ import pytest
 from aredis_om import connections as connections_module
 from aredis_om.connections import (
     _strip_cluster_param,
+    cluster_nodes,
     get_redis_connection,
     protocol_version,
+    run_on_nodes,
 )
+from aredis_om.util import ASYNC_MODE
+
+
+def run_sync(fn, *args):
+    if ASYNC_MODE:
+        import asyncio
+
+        async def _run():
+            return await fn(*args)
+
+        return asyncio.run(_run())
+    return fn(*args)
 
 
 class TestGetRedisConnection:
@@ -152,3 +167,99 @@ class TestProtocolVersion:
 
     def test_client_without_pool_or_kwargs_defaults_to_resp2(self):
         assert protocol_version(object()) == 2
+
+
+class _Node:
+    def __init__(self, name):
+        self.name = name
+
+
+class _RecordingDb:
+    def __init__(self, primaries=(), replicas=(), reply="OK"):
+        self.primaries = [_Node(n) for n in primaries]
+        self.replicas = [_Node(n) for n in replicas]
+        self.reply = reply
+        self.calls = []
+
+    def get_primaries(self):
+        return list(self.primaries)
+
+    def get_nodes(self):
+        return self.primaries + self.replicas
+
+    async def execute_command(self, *args, **kwargs):
+        self.calls.append(
+            (
+                args,
+                [n.name for n in kwargs["target_nodes"]]
+                if kwargs.get("target_nodes")
+                else None,
+            )
+        )
+        return self.reply
+
+
+class TestClusterNodes:
+    def test_standalone_client_has_no_nodes(self):
+        assert run_sync(cluster_nodes, _RecordingDb()) == []
+        assert run_sync(cluster_nodes, object()) == []
+
+    def test_primaries_only_is_the_default(self):
+        db = _RecordingDb(primaries=("p1", "p2"), replicas=("r1", "r2"))
+
+        assert [n.name for n in run_sync(cluster_nodes, db)] == ["p1", "p2"]
+        all_nodes = run_sync(functools.partial(cluster_nodes, db, primaries_only=False))
+        assert [n.name for n in all_nodes] == ["p1", "p2", "r1", "r2"]
+
+    def test_cold_async_client_is_initialised_before_nodes_are_read(self):
+        calls = []
+
+        class ColdDb:
+            def __init__(self):
+                self.primaries = []
+
+            async def initialize(self):
+                calls.append("initialize")
+                self.primaries = [_Node("p1")]
+
+            def get_primaries(self):
+                return list(self.primaries)
+
+        db = ColdDb()
+
+        assert [n.name for n in run_sync(cluster_nodes, db)] == ["p1"]
+        assert calls == ["initialize"]
+
+
+class TestRunOnNodes:
+    def test_standalone_runs_once_without_a_target(self):
+        db = _RecordingDb()
+
+        assert run_sync(run_on_nodes, db, "HOTKEYS", "STOP") == ["OK"]
+
+        assert db.calls == [(("HOTKEYS", "STOP"), None)]
+
+    def test_cluster_targets_every_primary(self):
+        db = _RecordingDb(primaries=("p1", "p2", "p3"))
+
+        assert run_sync(run_on_nodes, db, "HOTKEYS", "GET") == ["OK"] * 3
+
+        assert [target for _, target in db.calls] == [["p1"], ["p2"], ["p3"]]
+
+    def test_all_nodes_includes_replicas(self):
+        db = _RecordingDb(primaries=("p1",), replicas=("r1", "r2"))
+
+        run_sync(
+            functools.partial(
+                run_on_nodes,
+                db,
+                "CONFIG",
+                "SET",
+                "notify-keyspace-events",
+                "AKE",
+                primaries_only=False,
+            )
+        )
+
+        assert [target for _, target in db.calls] == [["p1"], ["r1"], ["r2"]]
+        assert db.calls[0][0] == ("CONFIG", "SET", "notify-keyspace-events", "AKE")

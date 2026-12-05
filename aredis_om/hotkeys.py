@@ -26,6 +26,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Sequence
 
+from .connections import run_on_nodes
+
 # ── data classes ────────────────────────────────────────────────────────
 
 # Per-metric results come back as ordered [name, value, name, value, ...].
@@ -142,26 +144,31 @@ async def hotkeys_start(
     if slots:
         args += ["SLOTS", len(slots), *[int(s) for s in slots]]
 
-    await db.execute_command(*args)
+    await run_on_nodes(db, *args)
     return True
 
 
 async def hotkeys_stop(db: Any) -> bool:
     """``HOTKEYS STOP`` — stop sampling. Results remain available via GET."""
-    await db.execute_command("HOTKEYS", "STOP")
+    await run_on_nodes(db, "HOTKEYS", "STOP")
     return True
 
 
 async def hotkeys_reset(db: Any) -> bool:
     """``HOTKEYS RESET`` — free sampling state. Must be called after STOP."""
-    await db.execute_command("HOTKEYS", "RESET")
+    await run_on_nodes(db, "HOTKEYS", "RESET")
     return True
 
 
 async def hotkeys_get(db: Any) -> HotKeysSnapshot:
-    """``HOTKEYS GET`` — retrieve the current sampling result."""
-    raw = await db.execute_command("HOTKEYS", "GET")
-    return _parse_snapshot(raw)
+    """``HOTKEYS GET`` — retrieve the current sampling result.
+
+    On a cluster each shard tracks its own slots; the per-shard replies are
+    merged: totals are summed and top-K lists re-ranked per key.
+    """
+    return _merge_snapshots(
+        [_parse_snapshot(raw) for raw in await run_on_nodes(db, "HOTKEYS", "GET")]
+    )
 
 
 # ── high-level convenience ──────────────────────────────────────────────
@@ -301,3 +308,50 @@ def _parse_snapshot(raw: Any) -> HotKeysSnapshot:
         snap.top_by_net = _pairs_to_tuples(net_section)
 
     return snap
+
+
+_SUMMED_RAW_KEYS = (
+    "all-commands-all-slots-us",
+    "net-bytes-all-commands-all-slots",
+    "sampled-commands-selected-slots-us",
+    "all-commands-selected-slots-us",
+    "net-bytes-sampled-commands-selected-slots",
+    "net-bytes-all-commands-selected-slots",
+)
+
+
+def _rerank(snapshots: Sequence[HotKeysSnapshot], attr: str) -> list[tuple]:
+    totals: dict = {}
+    for snap in snapshots:
+        for key, value in getattr(snap, attr):
+            totals[key] = totals.get(key, 0) + value
+    return sorted(totals.items(), key=lambda item: item[1], reverse=True)
+
+
+def _merge_snapshots(snapshots: Sequence[HotKeysSnapshot]) -> HotKeysSnapshot:
+    """Combine per-shard snapshots into one cluster-wide snapshot.
+
+    Each shard reports at most K keys, so the merged top-K lists hold the
+    ranked union of the per-shard lists: the server does not echo K, so a
+    shorter list on one shard cannot be told apart from a smaller K.
+    """
+    if len(snapshots) == 1:
+        return snapshots[0]
+    merged = HotKeysSnapshot()
+    merged.tracking_active = any(s.tracking_active for s in snapshots)
+    merged.sample_ratio = snapshots[0].sample_ratio
+    merged.duration_ms = max(s.duration_ms for s in snapshots)
+    merged.total_cpu_user_ms = sum(s.total_cpu_user_ms for s in snapshots)
+    merged.total_cpu_sys_ms = sum(s.total_cpu_sys_ms for s in snapshots)
+    merged.total_net_bytes = sum(s.total_net_bytes for s in snapshots)
+    merged.top_by_cpu = _rerank(snapshots, "top_by_cpu")
+    merged.top_by_net = _rerank(snapshots, "top_by_net")
+    raw: dict = {}
+    for snap in snapshots:
+        for name, value in snap.raw.items():
+            if name not in raw:
+                raw[name] = value
+            elif name in _SUMMED_RAW_KEYS:
+                raw[name] = _num(raw[name]) + _num(value)
+    merged.raw = raw
+    return merged

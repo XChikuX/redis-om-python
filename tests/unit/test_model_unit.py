@@ -4,6 +4,7 @@
 import dataclasses
 import datetime
 import decimal
+import functools
 import logging
 import uuid
 from enum import Enum
@@ -21,6 +22,7 @@ from aredis_om import (
     VectorFieldOptions,
 )
 import aredis_om.model.model as m
+from aredis_om.connections import cursor_node_kwargs
 from aredis_om.util import ASYNC_MODE
 
 
@@ -693,6 +695,165 @@ class TestCursorTokens:
             m.FindQueryCursor.from_token(Other, token)
 
 
+class _FakeNode:
+    def __init__(self, name):
+        self.name = name
+
+
+class _FakeClusterDB:
+    def __init__(self, known=(), default="n1", reply=None):
+        self._known = {name: _FakeNode(name) for name in known}
+        self._default = self._known.get(default)
+        self.reply = reply
+        self.calls = []
+
+    def get_primaries(self):
+        return list(self._known.values())
+
+    def get_nodes(self):
+        return list(self._known.values())
+
+    def get_default_node(self):
+        return self._default
+
+    def get_node(self, node_name):
+        return self._known.get(node_name)
+
+    async def execute_command(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return self.reply
+
+
+class TestCursorNodePinning:
+    @pytest.fixture
+    def model(self):
+        class Doc(HashModel, index=True):
+            name: str = Field(index=True)
+
+            class Meta:
+                index_name = "unit_pin"
+
+        return Doc
+
+    def test_standalone_client_gets_no_target(self):
+        assert run_sync(cursor_node_kwargs, object()) == {}
+        assert run_sync(cursor_node_kwargs, FakeDB(None)) == {}
+
+    def test_cluster_default_node_is_pinned(self):
+        db = _FakeClusterDB(known=("n1", "n2", "n3"), default="n2")
+
+        kwargs = run_sync(cursor_node_kwargs, db)
+
+        assert [n.name for n in kwargs["target_nodes"]] == ["n2"]
+
+    def test_known_node_is_resolved_by_name(self):
+        db = _FakeClusterDB(known=("n1", "n2", "n3"), default="n1")
+
+        kwargs = run_sync(cursor_node_kwargs, db, "n3")
+
+        assert [n.name for n in kwargs["target_nodes"]] == ["n3"]
+
+    def test_unknown_node_falls_back_to_default(self):
+        db = _FakeClusterDB(known=("n1", "n2"), default="n2")
+
+        kwargs = run_sync(cursor_node_kwargs, db, "gone:9999")
+
+        assert [n.name for n in kwargs["target_nodes"]] == ["n2"]
+
+    def test_cold_client_is_initialised_before_pinning(self):
+        calls = []
+
+        class ColdDb(_FakeClusterDB):
+            async def initialize(self):
+                calls.append("initialize")
+                self._default = self._known["n1"]
+
+        db = ColdDb(known=("n1",), default="n1")
+        db._default = None
+
+        kwargs = run_sync(cursor_node_kwargs, db)
+
+        assert calls == ["initialize"]
+        assert [n.name for n in kwargs["target_nodes"]] == ["n1"]
+
+    def test_token_carries_node_and_restores_it(self, model):
+        cursor = m.FindQueryCursor(model, "unit_pin", 7, 5, node="n3")
+
+        for secret in (None, "s3cret"):
+            token = cursor.token(secret=secret)
+            restored = m.FindQueryCursor.from_token(model, token, secret=secret)
+
+            assert restored.node == "n3"
+            assert restored.cursor_id == 7
+
+    def test_standalone_token_has_no_node_key(self, model):
+        import base64
+        import json
+
+        token = m.FindQueryCursor(model, "unit_pin", 7, 5).token()
+        payload = json.loads(base64.urlsafe_b64decode(token + "=="))
+
+        assert "node" not in payload
+
+    def test_legacy_token_without_node_still_restores(self, model):
+        import base64
+
+        body = (
+            base64.urlsafe_b64encode(
+                b'{"index_name":"unit_pin","cursor_id":7,"count":5}'
+            )
+            .decode()
+            .rstrip("=")
+        )
+
+        restored = m.FindQueryCursor.from_token(model, body)
+
+        assert restored.node is None
+        assert restored.cursor_id == 7
+
+    def test_read_targets_the_creating_node(self, model):
+        db = _FakeClusterDB(
+            known=("n1", "n2"),
+            reply=[{"total_results": 0, "results": []}, 0],
+        )
+        model.Meta.database = db
+        cursor = m.FindQueryCursor(model, "unit_pin", 7, 5, node="n2")
+
+        assert run_sync(cursor.read) == []
+
+        args, kwargs = db.calls[0]
+        assert args[:5] == ("FT.CURSOR", "READ", "unit_pin", 7, "COUNT")
+        assert [n.name for n in kwargs["target_nodes"]] == ["n2"]
+        assert cursor.cursor_id == 0
+
+    def test_close_targets_the_creating_node(self, model):
+        db = _FakeClusterDB(known=("n1", "n2"), default="n1")
+        model.Meta.database = db
+        cursor = m.FindQueryCursor(model, "unit_pin", 7, 5, node="n2")
+
+        run_sync(cursor.close)
+
+        args, kwargs = db.calls[0]
+        assert args == ("FT.CURSOR", "DEL", "unit_pin", 7)
+        assert [n.name for n in kwargs["target_nodes"]] == ["n2"]
+        assert cursor.cursor_id == 0
+        assert cursor.exhausted
+
+    def test_read_without_a_node_uses_the_default_node(self, model):
+        db = _FakeClusterDB(
+            known=("n1", "n2"),
+            default="n2",
+            reply=[{"total_results": 0, "results": []}, 0],
+        )
+        model.Meta.database = db
+        cursor = m.FindQueryCursor(model, "unit_pin", 7, 5)
+
+        run_sync(cursor.read)
+
+        _, kwargs = db.calls[0]
+        assert [n.name for n in kwargs["target_nodes"]] == ["n2"]
+
+
 class TestFromRedis:
     @pytest.fixture
     def model(self):
@@ -761,6 +922,46 @@ class TestQueryExecutionGuards:
 
         with pytest.raises(m.RedisModelError, match="does not have either"):
             run_sync(model.find().execute)
+
+    def test_cluster_cursor_recounts_and_pins_the_aggregate(self, monkeypatch):
+        async def yes(*args):
+            return True
+
+        async def health(self):
+            return {}
+
+        raw = [
+            {"total_results": 16, "results": [{"extra_attributes": {"__key": "d:1"}}]},
+            99,
+        ]
+        db = _FakeClusterDB(known=("n1", "n2"), reply=raw)
+
+        class Doc(HashModel, index=True):
+            name: str = Field(index=True)
+
+            class Meta:
+                index_name = "unit_recount"
+                database = db
+
+        async def no_rows(cls, pks, pipeline=None):
+            return []
+
+        async def count(self, index_name):
+            return 25
+
+        monkeypatch.setattr(m, "has_redisearch", yes)
+        monkeypatch.setattr(m, "check_cluster_bus_protection", health)
+        monkeypatch.setattr(Doc, "check_index_health", classmethod(health))
+        monkeypatch.setattr(Doc, "get_many", classmethod(no_rows))
+        monkeypatch.setattr(m.FindQuery, "_count_matches", count)
+
+        cursor = run_sync(functools.partial(Doc.find().iter_cursor, count=10))
+
+        assert cursor.total == 25
+        assert cursor.node == "n1"
+        args, kwargs = db.calls[0]
+        assert args[0] == "FT.AGGREGATE"
+        assert [n.name for n in kwargs["target_nodes"]] == ["n1"]
 
     def test_iter_cursor_without_search_module(self, model, monkeypatch):
         async def no_redisearch(*args):

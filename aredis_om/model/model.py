@@ -52,7 +52,11 @@ from .._compat import ModelField, ModelMetaclass, NoArgAnyCallable
 from .._compat import PydanticUndefined as Undefined
 from .._compat import Representation, UndefinedType
 from ..checks import check_cluster_bus_protection, has_redis_json, has_redisearch
-from ..connections import get_redis_connection, protocol_version
+from ..connections import (
+    cursor_node_kwargs,
+    get_redis_connection,
+    protocol_version,
+)
 from ..util import ASYNC_MODE, has_numeric_inner_type, is_numeric_type
 from .encoders import jsonable_encoder
 from .render_tree import render_tree
@@ -1681,6 +1685,7 @@ class FindQueryCursor:
         count: int,
         results: Optional[Sequence["RedisModel"]] = None,
         total: Optional[int] = None,
+        node: Optional[str] = None,
     ):
         from collections import deque
 
@@ -1689,6 +1694,7 @@ class FindQueryCursor:
         self.cursor_id = cursor_id
         self.count = count
         self.total = total
+        self.node = node
         self._buffer: deque = deque(results or [])
         self._rows_seen = len(self._buffer)
 
@@ -1719,6 +1725,8 @@ class FindQueryCursor:
             "cursor_id": self.cursor_id,
             "count": self.count,
         }
+        if self.node:
+            payload["node"] = self.node
         body = _urlsafe_b64encode(
             json.dumps(payload, separators=(",", ":")).encode("utf-8")
         )
@@ -1767,6 +1775,7 @@ class FindQueryCursor:
             index_name=payload["index_name"],
             cursor_id=int(payload["cursor_id"]),
             count=int(payload["count"]),
+            node=payload.get("node"),
         )
 
     async def read(self) -> Sequence["RedisModel"]:
@@ -1777,19 +1786,21 @@ class FindQueryCursor:
         if self.cursor_id == 0:
             return []
         try:
-            raw_result = await self.model.db().execute_command(
+            db = self.model.db()
+            raw_result = await db.execute_command(
                 "FT.CURSOR",
                 "READ",
                 self.index_name,
                 self.cursor_id,
                 "COUNT",
                 self.count,
+                **await cursor_node_kwargs(db, self.node),
             )
         except UnicodeDecodeError as exc:
             raise _raw_vector_connection_error(
                 self.model, "execute FT.CURSOR READ"
             ) from exc
-        protocol = protocol_version(self.model.db())
+        protocol = protocol_version(db)
         aggregate_result, self.cursor_id = self._split_cursor_result(
             raw_result, protocol=protocol
         )
@@ -1818,9 +1829,14 @@ class FindQueryCursor:
     async def close(self) -> None:
         if self.cursor_id == 0:
             return
+        db = self.model.db()
         try:
-            await self.model.db().execute_command(
-                "FT.CURSOR", "DEL", self.index_name, self.cursor_id
+            await db.execute_command(
+                "FT.CURSOR",
+                "DEL",
+                self.index_name,
+                self.cursor_id,
+                **await cursor_node_kwargs(db, self.node),
             )
         finally:
             self.cursor_id = 0
@@ -2954,13 +2970,15 @@ class FindQuery:
         if max_idle is not None:
             args += ["MAXIDLE", str(max_idle)]
 
+        db = self.model.db()
         try:
-            raw_result = await self.model.db().execute_command(*args)
+            node_kwargs = await cursor_node_kwargs(db)
+            raw_result = await db.execute_command(*args, **node_kwargs)
         except UnicodeDecodeError as exc:
             raise _raw_vector_connection_error(
                 self.model, "execute FT.AGGREGATE"
             ) from exc
-        protocol = protocol_version(self.model.db())
+        protocol = protocol_version(db)
         aggregate_result, cursor_id = FindQueryCursor._split_cursor_result(
             raw_result, protocol=protocol
         )
@@ -2977,10 +2995,10 @@ class FindQuery:
         ):
             total_payload = raw_result[0]
         total = FindQueryCursor._aggregate_total(total_payload, protocol=protocol)
-        if cursor_id != 0 and total <= len(aggregate_result):
-            # valkey-search reports the first chunk's row count as the
-            # aggregate total; query the match count separately when the
-            # server-reported value cannot be a global total.
+        # A cursor reply's total is the match count only when it exceeds the
+        # rows in the reply; cluster shards report a shard-local running count
+        # instead, so an open cluster cursor is always verified once.
+        if cursor_id != 0 and (node_kwargs or total <= len(aggregate_result)):
             total = await self._count_matches(index_name)
         return FindQueryCursor(
             model=self.model,
@@ -2989,6 +3007,7 @@ class FindQuery:
             count=count,
             results=results,
             total=total,
+            node=node_kwargs["target_nodes"][0].name if node_kwargs else None,
         )
 
     async def _count_matches(self, index_name: str) -> int:
