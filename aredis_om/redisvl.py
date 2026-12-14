@@ -68,6 +68,7 @@ Example::
 """
 
 import datetime
+import importlib
 import logging
 import re
 from typing import (
@@ -100,7 +101,18 @@ from .model.model import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from redisvl.index import AsyncSearchIndex, SearchIndex
-    from redisvl.query import HybridQuery
+    from redisvl.query import (
+        AggregationQuery,
+        BaseQuery,
+        CountQuery,
+        FilterQuery,
+        HybridQuery,
+        RangeQuery,
+        TextQuery,
+        VectorQuery,
+        VectorRangeQuery,
+    )
+    from redisvl.query.filter import FilterExpression, Num, Tag, Text
     from redisvl.schema import IndexSchema
 
 
@@ -1031,3 +1043,65 @@ def to_redisvl_mcp_config(
         },
         "indexes": indexes,
     }
+
+
+# ── PEP 562 lazy re-exports ───────────────────────────────────────────────
+#
+# The RedisVL surface (index classes, queries, filters, schema) is exposed
+# through this module's namespace without making redisvl a hard dependency:
+# ``__getattr__`` only fires when a name is actually pulled, so the module
+# still imports cleanly without the extra.
+#
+# ``__all__`` only promises names that exist across the whole tested floor
+# (redisvl 0.27.2+). Names redisvl only ships in newer versions (e.g.
+# ``HybridQuery`` companion classes, ``SQLQuery``, ``MultiVectorQuery``)
+# still resolve opportunistically through ``__getattr__`` when the installed
+# redisvl has them, but are deliberately not promised here.
+
+_REDISVL_FORWARD_MODULES = (
+    "redisvl.index",  # index classes
+    "redisvl.query",  # VectorQuery, FilterQuery, HybridQuery, ...
+    "redisvl.query.aggregate",  # AggregationQuery, AggregateHybridQuery, ...
+    "redisvl.query.filter",  # Tag, Num, Text, FilterExpression, ...
+    "redisvl.schema",  # IndexSchema, field factories
+)
+
+__all__ = [
+    # OM helpers
+    "get_redisvl_index",
+    "to_redisvl_schema",
+    "hybrid_search",
+    "redisvl_multi_vector_search",
+    "redisvl_sql_query",
+    "to_redisvl_mcp_config",
+    # Stable re-exports — present across the whole tested floor (0.27.2+)
+    "AsyncSearchIndex",
+    "SearchIndex",
+    "IndexSchema",
+    "AggregationQuery",
+    "BaseQuery",
+    "CountQuery",
+    "FilterQuery",
+    "RangeQuery",
+    "TextQuery",
+    "VectorQuery",
+    "VectorRangeQuery",
+    "FilterExpression",
+    "Tag",
+    "Num",
+    "Text",
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Forward unknown names to redisvl modules, importing them lazily."""
+    if name.startswith("_"):
+        raise AttributeError(name)
+    try:
+        for module_name in _REDISVL_FORWARD_MODULES:
+            module = importlib.import_module(module_name)
+            if hasattr(module, name):
+                return getattr(module, name)
+    except ImportError as exc:
+        raise ImportError(_LAZY_IMPORT_MESSAGE) from exc
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -222,6 +222,9 @@ POST_SYNC_FIXES = {
         "from redisvl.index import SyncSearchIndex": "from redisvl.index import SearchIndex",
         "SyncRedisCluster": "RedisCluster",
         "SyncSearchIndex": "SearchIndex",
+        # ``__all__`` lists both index classes; the Async→Sync rewrite above
+        # leaves a duplicated adjacent "SearchIndex" entry — collapse it.
+        '"SearchIndex",\n    "SearchIndex",': '"SearchIndex",',
     },
     # RedisVL integration tests: same Async* → Sync* fixups as the module
     # itself, plus the lazily-constructing cluster client used to verify
@@ -233,6 +236,12 @@ POST_SYNC_FIXES = {
         "SyncRedisCluster": "RedisCluster",
         "SyncSearchIndex": "SearchIndex",
         "conn.aclose()": "conn.close()",
+    },
+    # RedisVL unit tests: the lazy re-export identity test imports both index
+    # classes; the sync mirror only has the sync one.
+    "tests_sync/unit/test_redisvl_unit.py": {
+        "from redisvl.index import SyncSearchIndex, SearchIndex": "from redisvl.index import SearchIndex",
+        "SyncSearchIndex": "SearchIndex",
     },
 }
 

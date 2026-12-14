@@ -7,6 +7,8 @@ test would otherwise open a connection. End-to-end coverage lives in
 ``tests/test_redisvl_integration.py``.
 """
 
+import importlib
+import sys
 from typing import List
 
 import pytest
@@ -14,6 +16,7 @@ import redis
 
 pytest.importorskip("redisvl")
 
+import aredis_om.redisvl  # noqa: E402
 from aredis_om import Field, JsonModel, VectorFieldOptions  # noqa: E402
 from aredis_om.redisvl import (  # noqa: E402
     _server_index_count,
@@ -273,3 +276,61 @@ class TestMcpConfigBindings:
 
         assert config["server"]["builtin_tools"] == {}
         assert config["indexes"]["_Doc"]["read_only"] is False
+
+
+# ── PEP 562 lazy re-exports ────────────────────────────────────────────────
+
+
+class TestLazyReexports:
+    def test_one_forwarding_case_per_forward_module(self):
+        cases = {
+            "redisvl.index": "SearchIndex",
+            "redisvl.query": "VectorQuery",
+            "redisvl.query.filter": "Tag",
+            "redisvl.schema": "IndexSchema",
+        }
+        for module_name, attr in cases.items():
+            value = getattr(aredis_om.redisvl, attr)
+
+            assert value is getattr(importlib.import_module(module_name), attr)
+            assert value.__module__.startswith("redisvl")
+
+    def test_index_classes_are_the_real_redisvl_classes(self):
+        from redisvl.index import AsyncSearchIndex, SearchIndex
+
+        assert aredis_om.redisvl.AsyncSearchIndex is AsyncSearchIndex
+        assert aredis_om.redisvl.SearchIndex is SearchIndex
+
+    def test_every_promised_name_resolves(self):
+        for name in aredis_om.redisvl.__all__:
+            assert getattr(aredis_om.redisvl, name) is not None
+
+    def test_names_outside_all_resolve_opportunistically(self):
+        # ``HybridQuery`` is deliberately absent from __all__ (newer redisvl
+        # surface) but must still resolve when the installed redisvl has it.
+        assert getattr(aredis_om.redisvl, "HybridQuery").__module__.startswith(
+            "redisvl"
+        )
+
+    def test_unknown_name_raises_attribute_error(self):
+        # A typo must stay an AttributeError so hasattr()-style probing is
+        # truthful when redisvl *is* installed.
+        with pytest.raises(AttributeError, match="no attribute"):
+            getattr(aredis_om.redisvl, "VectorQeury")
+
+    def test_private_names_never_forward(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "redisvl", None)
+
+        with pytest.raises(AttributeError):
+            getattr(aredis_om.redisvl, "_secret")
+
+    def test_missing_redisvl_raises_friendly_import_error(self, monkeypatch):
+        stale = [
+            key for key in sys.modules if key == "redisvl" or key.startswith("redisvl.")
+        ]
+        for key in stale:
+            monkeypatch.delitem(sys.modules, key, raising=False)
+        monkeypatch.setitem(sys.modules, "redisvl", None)
+
+        with pytest.raises(ImportError, match=r"pyredis-om\[redisvl\]"):
+            getattr(aredis_om.redisvl, "VectorQuery")

@@ -80,6 +80,43 @@ from aredis_om.ai import get_semantic_cache, rerank_results, text_knn
 # sync: from redis_om.redisvl import ... / from redis_om.ai import ...
 ```
 
+## Re-exported redisvl surface
+
+The redisvl query, filter, schema, and index classes are also available
+directly from `aredis_om.redisvl` (or `redis_om.redisvl`), so advanced
+usage doesn't need a parallel `from redisvl...` import tree:
+
+```python
+from aredis_om.redisvl import VectorQuery, Tag, IndexSchema  # lazy re-exports
+
+results = await index.query(VectorQuery(
+    vector=embed("light running shoes"),
+    vector_field_name="embedding",
+    num_results=10,
+))
+```
+
+RedisVL stays an **optional** dependency: the re-exports are lazy
+(PEP 562 module `__getattr__`), so the module still imports cleanly
+without the extra, and pulling a name is what triggers the
+"install `pyredis-om[redisvl]`" `ImportError`.
+
+Two tiers of names:
+
+- **Promised in `__all__`** — verified present across the whole tested
+  redisvl floor (0.27.2+): `SearchIndex`, `AsyncSearchIndex`,
+  `IndexSchema`, `AggregationQuery`, `BaseQuery`, `CountQuery`,
+  `FilterQuery`, `RangeQuery`, `TextQuery`, `VectorQuery`,
+  `VectorRangeQuery`, `FilterExpression`, `Tag`, `Num`, `Text`.
+- **Opportunistic** — names redisvl only ships in newer versions
+  (`HybridQuery`, `SQLQuery`, `MultiVectorQuery`, ...) still resolve when
+  the installed redisvl has them, but are deliberately not promised, so
+  `import *` and introspection never advertise names your redisvl may
+  lack.
+
+Unknown names raise `AttributeError` (not `ImportError`) when redisvl is
+installed, so `hasattr()`-style probing stays truthful.
+
 ## Quickstart
 
 Define the model exactly as you always do — the only requirement is
