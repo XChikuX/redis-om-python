@@ -25,7 +25,7 @@ help:
 	@echo "  redis       start a Redis instance with Docker"
 	@echo "  sync        generate modules redis_om, tests_sync from aredis_om, tests respectively"
 	@echo "  dist        build a redis-om package"
-	@echo "  upload      upload distributions to PyPI"
+	@echo "  upload      create the GitHub release, wait for the CI publish run, fall back to twine"
 	@echo "  all         equivalent to \"make lint format test\""
 	@echo ""
 	@echo "Check the Makefile to know exactly what each target is doing."
@@ -185,7 +185,13 @@ test_cluster: $(INSTALL_STAMP) sync redis redis_cluster
 
 .PHONY: upload
 upload: dist
-	$(UV) run twine upload dist/* --verbose
+	@echo "Publishing via CI (GitHub release -> pypi-publish workflow)..."
+	@if $(UV) run python scripts/ci_publish.py; then \
+		echo "CI publish succeeded."; \
+	else \
+		echo "CI publish failed; falling back to local twine upload."; \
+		$(UV) run twine upload dist/* --verbose; \
+	fi
 
 .PHONY: all
 all: lint format test
