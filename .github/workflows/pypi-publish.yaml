@@ -68,8 +68,8 @@ jobs:
               run: uv build
 
             - name: Publish to PyPI
-              # Uses PyPI's OIDC trusted publishing — no secret token required.
-              # Configure the publisher at
-              # https://pypi.org/manage/account/publishing/ with this
-              # workflow's path + tag environment.
-              run: uv publish dist/*
+              # Trusted publishing via OIDC — no secret token required.
+              # Publisher configured at https://pypi.org/manage/account/publishing/
+              # The action generates PEP 740 attestations on upload, so the
+              # release shows provenance on PyPI (same as thumbleweed).
+              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
